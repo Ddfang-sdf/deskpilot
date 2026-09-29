@@ -1,25 +1,30 @@
 """冻结人类通知（ISS-0004 / ISS-0005 / ISS-0006）单元测试。
 
-覆盖：TC-N-EST-07、10～15（测试设计说明书 §3.8）、
-TC-ISS6-05～06（ISS-0006 §6：spawn 不猜测 / seq 共享）。
+覆盖：TC-N-EST-10～15（测试设计说明书 §3.8）、
+TC-ISS6-05（ISS-0006 §6：spawn 不猜测）。
 入口：FreezeNotifier（on_state_change）、freeze_dialog 纯逻辑函数
-（read_state / should_remind / next_action / slide_*）、样式常量表 STYLE
+（should_remind / next_action / slide_*）、样式常量表 STYLE
 与色键 CHROMA、EstopMonitor 公开复位入口。
-断言值来源：状态文件持久化内容 / 桩调用记录 / 审计 JSONL / 纯函数返回值。
+断言值来源：纯内存 seq 观测口 / 桩调用记录 / 审计 JSONL / 纯函数返回值。
 
 ISS-0093 §11 退役登记:TC-ISS6-04(TestResetRequestProtocol 五条,
 req 解冻协议)随 req 邮箱整体删除而退役——不再探测「req 消费可靠性」,
 该面缺陷随通道消亡(ISS-0093 §6 已登记,无被掩盖缺陷);「急停复位/冻结
 提示弹窗」事件语义由 TC-93-01 继承。TC-ISS6-07(TestSharedSyncReset)
 随复位方向同步关闭(E7)退役,新单向语义由 TC-93-03 覆盖。
+
+ISS-0120 适配登记(状态文件通道整体废除,冻结标志纯内存态):
+- TC-N-EST-07(TestStateFile 两条,状态文件翻转/原子 JSON)退役——
+  无文件即无翻转对象;零文件落地语义由 TC-120-05 继承钉守;
+- TC-ISS6-06(TestSharedSeq,seq 共享跨进程单调)退役——seq 改纯内存
+  计数(无文件即无跨进程共享对象),内存单调性由 TC-120-05 钉守;
+- TC-ISS6-05(spawn 不猜测)语义不变,装配形参随 FreezeNotifier
+  纯内存化更新(不再传 audit_dir)。
 """
 
 from __future__ import annotations
 
-import json
 import re
-import time
-from pathlib import Path
 
 import pytest
 
@@ -27,9 +32,7 @@ from deskpilot.estop import EstopMonitor
 from deskpilot.freeze_dialog import (CHROMA, STYLE, next_action, should_remind,
                                      slide_in_frames, slide_in_xs,
                                      slide_out_frames, slide_out_xs)
-from deskpilot.freeze_notify import STATE_FILE, FreezeNotifier
-
-from .conftest import FakeClock, read_audit
+from deskpilot.freeze_notify import FreezeNotifier
 
 
 @pytest.fixture
@@ -38,9 +41,8 @@ def spawn_log():
 
 
 @pytest.fixture
-def notifier(tmp_path, spawn_log):
-    return FreezeNotifier(str(tmp_path), clock=time.monotonic,
-                          spawn=spawn_log.append)
+def notifier(spawn_log):
+    return FreezeNotifier(spawn=lambda *a: spawn_log.append(a))
 
 
 @pytest.fixture
@@ -50,68 +52,20 @@ def estop_n(policy, clock, audit_log, notifier):
                         on_state_change=notifier.on_state_change)
 
 
-def _read_state(tmp_path) -> dict:
-    return json.loads((tmp_path / STATE_FILE).read_text(encoding="utf-8"))
-
-
-class TestStateFile:
-    """TC-N-EST-07 冻结状态文件翻转。"""
-
-    def test_state_file_flips_on_trigger_and_reset(self, tmp_path, notifier,
-                                                   estop_n):
-        estop_n.on_trigger_hotkey()
-        s1 = _read_state(tmp_path)
-        assert s1["frozen"] is True
-        assert s1["seq"] == 1
-        assert "热键" in s1["source"]
-
-        estop_n.on_reset_hotkey()
-        s2 = _read_state(tmp_path)
-        assert s2["frozen"] is False
-        assert s2["seq"] == 2
-
-    def test_state_file_atomic_valid_json(self, tmp_path, estop_n):
-        """原子写：每次状态变化后文件均为完整合法 JSON。
-
-        ISS-0093 §11 适配:复位手段 cli_reset→dialog_reset(载体更名,
-        行为钉不动)。"""
-        estop_n.on_trigger_hotkey()
-        raw1 = (tmp_path / STATE_FILE).read_text(encoding="utf-8")
-        estop_n.dialog_reset()
-        raw2 = (tmp_path / STATE_FILE).read_text(encoding="utf-8")
-        assert json.loads(raw1)["frozen"] is True
-        assert json.loads(raw2)["frozen"] is False
-
-
 class TestSpawnOnEveryFrozenEdge:
     """TC-ISS6-05 owner 不做存活猜测（方案 A：子进程互斥兜底）。
 
-    ISS-0093 §11 适配:复位手段 cli_reset→dialog_reset(载体更名,行为钉不动)。"""
+    ISS-0093 §11 适配:复位手段 cli_reset→dialog_reset(载体更名,行为钉不动)。
+    ISS-0120 适配:行为钉不动(每冻结边沿 spawn 一次),seq/状态文件断言
+    随文件通道废除下线(见头部登记)——本类只守 spawn 边沿语义。"""
 
-    def test_each_frozen_edge_spawns(self, tmp_path, notifier, estop_n,
-                                     spawn_log):
+    def test_each_frozen_edge_spawns(self, notifier, estop_n, spawn_log):
         estop_n.on_trigger_hotkey()
         estop_n.dialog_reset()
         estop_n.on_trigger_hotkey()
         estop_n.dialog_reset()
         estop_n.on_trigger_hotkey()
         assert len(spawn_log) == 3
-
-
-class TestSharedSeq:
-    """TC-ISS6-06 seq 共享单调（方案 C）。"""
-
-    def test_seq_monotonic_across_notifier_instances(self, tmp_path, spawn_log):
-        n1 = FreezeNotifier(str(tmp_path), clock=time.monotonic,
-                            spawn=spawn_log.append)
-        n1.on_state_change(True, "a")
-        assert _read_state(tmp_path)["seq"] == 1
-        n2 = FreezeNotifier(str(tmp_path), clock=time.monotonic,
-                            spawn=spawn_log.append)
-        n2.on_state_change(False, "b")
-        assert _read_state(tmp_path)["seq"] == 2
-        n1.on_state_change(True, "c")
-        assert _read_state(tmp_path)["seq"] == 3
 
 
 class TestRemindLogic:
@@ -125,7 +79,10 @@ class TestRemindLogic:
 
 
 class TestDismissLogic:
-    """TC-N-EST-11 复位后弹窗收尾判定（热键解冻自动消窗的逻辑层）。"""
+    """TC-N-EST-11 复位后弹窗收尾判定（热键解冻自动消窗的逻辑层）。
+
+    ISS-0120 适配:复位感知由「状态文件 frozen=false」改为「is_frozen
+    回调返回 False」(进程内形态轮询),纯逻辑钉(next_action)不动。"""
 
     def test_shown_state_unfrozen_slides_out_and_exits(self):
         assert next_action("SHOWN", False) == "slide_out_exit"

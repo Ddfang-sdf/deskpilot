@@ -173,7 +173,8 @@ def make_policy(audit_dir: str = "", **overrides) -> models.Policy:
         input_control_types=frozenset({"Edit", "Document"}),
         binding_ttl=600.0, approval_ttl=60.0, wait_poll_interval=0.5,
         wait_timeout_max=300.0, input_max_chars=65536,
-        l0_during_freeze=True, corner_hold_ms=1000, freeze_remind_interval=180.0,
+        # ISS-0120 适配:l0_during_freeze 放行口废止(冻结=全拒),键除名
+        corner_hold_ms=1000, freeze_remind_interval=180.0,
         audit_dir=audit_dir,
         logs_max_age_days=90.0, shots_max_age_days=90.0,
         shots_max_bytes=471859200,
@@ -287,8 +288,9 @@ def enforcement(policy, bindings, approvals, estop, executor, audit_log) -> Enfo
 
 
 @pytest.fixture
-def ctx(policy, enforcement) -> ToolContext:
-    return ToolContext(policy=policy, enforcement=enforcement)
+def ctx(policy, enforcement, estop) -> ToolContext:
+    # ISS-0120 适配:冻结闸接线(estop 入 ctx)——生产装配同构
+    return ToolContext(policy=policy, enforcement=enforcement, estop=estop)
 
 
 @pytest.fixture

@@ -51,7 +51,7 @@ All grants stay visible: system tray → "Whitelist Manager" shows both ledgers 
   <em>Whitelist manager: permanent entries (persisted on disk, survive upgrades) and session-only grants (cleared on restart)</em>
 </p>
 
-If anything feels wrong, hit <code>Ctrl+Shift+F12</code> to freeze all write operations instantly (or flick your mouse into the top-left corner of the primary screen and hold). The freeze tells you itself — no more discovering a silent AI hours later:
+If anything feels wrong, hit <code>Ctrl+Shift+F12</code> to freeze all AI operations instantly (or flick your mouse into the top-left corner of the primary screen and hold). The freeze tells you itself — no more discovering a silent AI hours later:
 
 <p align="center">
   <img src="assets/screenshot-freeze-card.png" alt="Emergency-stop freeze notification" width="440"><br>

@@ -18,7 +18,7 @@ from .models import Policy
 
 # 可选节默认值（详细设计 §5.9）
 DEFAULT_INPUT_MAX_CHARS = 65536
-DEFAULT_L0_DURING_FREEZE = True
+# ISS-0120:l0_during_freeze 放行口已废止——冻结=全等级一律拒绝(含 L0)
 DEFAULT_CORNER_HOLD_MS = 1000    # ISS-0028：200→1000（sdfang 裁定,防误触）
 DEFAULT_FREEZE_REMIND_INTERVAL = 180.0   # 冻结弹窗"稍后提醒"重提醒间隔（秒，ISS-0004）
 DEFAULT_INPUT_SCENARIO_KEYS = frozenset({"backspace"})
@@ -263,9 +263,6 @@ def load_policy(path: str, local_path: str | None = None) -> Policy:
     estop_cfg = data.get("estop", {})
     if not isinstance(estop_cfg, dict):
         raise _fail("estop 必须为映射")
-    l0_during_freeze = estop_cfg.get("l0_during_freeze", DEFAULT_L0_DURING_FREEZE)
-    if not isinstance(l0_during_freeze, bool):
-        raise _fail("estop.l0_during_freeze 必须为布尔")
     corner_hold_ms = estop_cfg.get("corner_hold_ms", DEFAULT_CORNER_HOLD_MS)
     if (isinstance(corner_hold_ms, bool) or not isinstance(corner_hold_ms, int)
             or corner_hold_ms <= 0):
@@ -337,7 +334,6 @@ def load_policy(path: str, local_path: str | None = None) -> Policy:
         wait_poll_interval=timeouts["wait_poll_interval"],
         wait_timeout_max=timeouts["wait_timeout_max"],
         input_max_chars=input_max_chars,
-        l0_during_freeze=l0_during_freeze,
         corner_hold_ms=corner_hold_ms,
         freeze_remind_interval=float(freeze_remind_interval),
         audit_dir=audit_dir,

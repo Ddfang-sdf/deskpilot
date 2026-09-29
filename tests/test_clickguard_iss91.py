@@ -2,12 +2,14 @@
 
 层级:TC-CG-01/02 单元(FakeElement 替身+pyautogui 记录器,允许打桩,
 断言在异常码/记录器);TC-CG-03/04 集成(真 HttpDaemon+真记事本,禁桩,
-断言在 HTTP 响应体/光标读数/estop-state.json 盘上文件——外表面直出)。
+断言在 HTTP 响应体/光标读数/estop.is_frozen()——外表面直出)。
 入口(设计):Executor.execute({"tool": "click_element", ...}) 公开入口 /
 POST /call HTTP 面。
 
 断言出处:错误码=ExecutorError 直出;零鼠标=pyautogui 记录器直出;
-HTTP error_code=响应体直出;冻结状态=盘上 estop-state.json 直读。
+HTTP error_code=响应体直出;冻结状态=estop.is_frozen() 返回值直出
+(ISS-0120 适配:原盘上 estop-state.json 直读——状态文件通道已废除,
+观测口改内存标志直出)。
 
 P1 可编译性:ELEMENT_RECT_DEGENERATE 常量已随 P3 创建(errors.py);
 P1 阶段本文件对该码用字符串字面量断言,现已升级为常量导入。
@@ -152,9 +154,11 @@ class TestDegenerateRectRealNotepad:
         return proc, new
 
     def _make_daemon(self, policy, audit_log, tmp_path):
-        """完整装配(iss21 同构)+FreezeNotifier 材料化 estop-state.json
-        (镜像 main.py:183 启动写 frozen:false;spawn 置 no-op——测试期间
-        绝不弹窗)。"""
+        """完整装配(iss21 同构);spawn 置 no-op——测试期间绝不弹窗。
+
+        ISS-0120 适配:FreezeNotifier 纯内存化(不再传目录,不再
+        材料化 estop-state.json);冻结态观测口由盘上文件改为
+        estop.is_frozen() 直出(返回 estop 供断言)。"""
         from deskpilot.approval import ApprovalManager
         from deskpilot.binding import BindingManager
         from deskpilot.enforcement import Enforcement
@@ -167,8 +171,7 @@ class TestDegenerateRectRealNotepad:
 
         audit_dir = tmp_path / "audit"
         audit_dir.mkdir(parents=True, exist_ok=True)
-        notifier = FreezeNotifier(str(audit_dir), spawn=lambda *a, **k: None)
-        notifier.on_state_change(False, "测试启动")
+        notifier = FreezeNotifier(spawn=lambda *a, **k: None)
         probe = DesktopProbe()
         estop = EstopMonitor(policy.corner_hold_ms, time.monotonic, audit_log,
                              on_state_change=notifier.on_state_change)
@@ -180,7 +183,7 @@ class TestDegenerateRectRealNotepad:
                                   executor, audit_log)
         ctx = ToolContext(policy=policy, enforcement=enforcement,
                           bindings=bindings, executor=executor,
-                          audit=audit_log)
+                          audit=audit_log, estop=estop)
         d = HttpDaemon(ctx, port=0)
         d.start()
         for _ in range(50):
@@ -190,7 +193,7 @@ class TestDegenerateRectRealNotepad:
                     break
             except OSError:
                 time.sleep(0.1)
-        return d, audit_dir
+        return d, audit_dir, estop
 
     def _call(self, port, tool, params, timeout=60):
         body = json.dumps({"tool": tool, "params": params}).encode()
@@ -222,7 +225,7 @@ class TestDegenerateRectRealNotepad:
         """
         proc, new = self._spawn_notepad()
         try:
-            d, audit_dir = self._make_daemon(policy, audit_log, tmp_path)
+            d, audit_dir, estop = self._make_daemon(policy, audit_log, tmp_path)
             try:
                 hwnd = new[0]["hwnd"]
                 token = self._attach(d.port, hwnd)
@@ -266,10 +269,9 @@ class TestDegenerateRectRealNotepad:
                 }, errored
                 c1 = self._cursor(d.port)
                 assert c1 == c0                  # 全程光标零移动(读数直出)
-                state = json.loads(
-                    (audit_dir / "estop-state.json").read_text(
-                        encoding="utf-8"))
-                assert state["frozen"] is False  # 不误触冻结(盘上文件直读)
+                # ISS-0120 适配:冻结观测口由盘上 estop-state.json 改为
+                # estop.is_frozen() 直出(状态文件通道已废除)
+                assert estop.is_frozen() is False  # 不误触冻结(返回值直出)
             finally:
                 d.stop()
         finally:
@@ -290,7 +292,8 @@ class TestDegenerateRectRealNotepad:
         """
         proc, new = self._spawn_notepad()
         try:
-            d, audit_dir = self._make_daemon(policy, audit_log, tmp_path)
+            d, _audit_dir, _estop = self._make_daemon(policy, audit_log,
+                                                      tmp_path)
             try:
                 hwnd = new[0]["hwnd"]
                 wr = new[0]["rect"]

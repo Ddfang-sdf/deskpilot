@@ -140,7 +140,8 @@ timeouts:
 
 estop:
   corner_hold_ms: 1000      # 甩角（主屏左上角）停留多少毫秒触发急停
-  l0_during_freeze: true    # 冻结期是否允许只读感知工具
+                            # （ISS-0120：冻结期一切操作含只读感知全拒,
+                            #  原 l0_during_freeze 放行口已废止）
 
 cleanup:                    # 审计数据保留：日志 90 天；截图 90 天 + 450MB
   logs_max_age_days: 90     #   （容量为硬顶，先于时长触发；合计 ≤500MB）
@@ -204,10 +205,10 @@ whitelist:
 | **9420 端口被占用** | 查占用：`netstat -ano \| findstr :9420`。若是旧 deskpilot 进程残留：`Stop-Process -Name deskpilot -Force`。确需换端口：给 daemon 与 MCP 客户端都设环境变量 `DESKPILOT_DAEMON_PORT=<新端口>`。 |
 | **启动报 policy 未找到** | `policy.yml` 不在 exe 同目录。放回同目录后重启。 |
 | **内网/离线机器怎么装** | 在有网机器下载 zip + sha256，经审批通道拷到目标机 → 按 ①③④ 照做（跳过下载）；或用 `install.ps1 -LocalZip <zip路径>`，全程无需外网。 |
-| **审批窗没弹、操作超时被拒** | ① 确认目标进程在白名单（出厂 `policy.yml` 或你的 `policy.local.yml`）；② 多显示器用户看另一块屏（v0.3.1 起弹窗跟随目标窗口/鼠标所在屏）；③ 看 `audit\` 目录日志；④ 确认未处于急停冻结（冻结中写操作一律拒绝，`Ctrl+Shift+F11` 或冻结弹窗「立即解冻」解冻；`deskpilot.exe --reset` 通道已随 ISS-0093 废止——安全收口，AI 可经该通道自行解冻）。 |
+| **审批窗没弹、操作超时被拒** | ① 确认目标进程在白名单（出厂 `policy.yml` 或你的 `policy.local.yml`）；② 多显示器用户看另一块屏（v0.3.1 起弹窗跟随目标窗口/鼠标所在屏）；③ 看 `audit\` 目录日志；④ 确认未处于急停冻结（冻结中一切操作含截图感知一律拒绝，`Ctrl+Shift+F11` 或冻结弹窗「立即解冻」解冻；`deskpilot.exe --reset` 通道已随 ISS-0093 废止——安全收口，AI 可经该通道自行解冻）。 |
 | **审批窗挂着，AI 先报超时了** | v0.3.4 起已修复：审批 90 秒内调用一直在线，超时才自动拒绝。若客户端有自己的工具超时，把它放宽到 120s：`$env:MCP_TOOL_TIMEOUT = "120000"`。 |
 | **AI 说连不上 deskpilot** | 客户端配置路径含空格没加引号 / 改配置后没重启客户端 / daemon 端口被改但客户端环境变量没同步。 |
-| **heartbeat/owner.lock 判读（观测消歧，ISS-0094）** | `daemon-heartbeat.json` 内容=当前属主：出现旧 pid/旧版本号不等于「不写」（旧属主持锁在场时新实例按设计退出）。判活只看 `ts` 新鲜度（<30s）。冻结形态恒为两个进程（onefile 引导器父+真 daemon 子），以 9420 持端者为准；`estop-state.json` 无周期写设计，不冻不写是预期。 |
+| **heartbeat/owner.lock 判读（观测消歧，ISS-0094）** | `daemon-heartbeat.json` 内容=当前属主：出现旧 pid/旧版本号不等于「不写」（旧属主持锁在场时新实例按设计退出）。判活只看 `ts` 新鲜度（<30s）。冻结形态恒为两个进程（onefile 引导器父+真 daemon 子），以 9420 持端者为准；~~`estop-state.json` 无周期写设计~~（ISS-0120：状态文件通道已整体废除，该文件不再产生，旧文件属历史化石可手动删除）。 |
 
 ## ⑨ 一键安装脚本（install.ps1）
 

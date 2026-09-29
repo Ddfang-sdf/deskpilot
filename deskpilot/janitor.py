@@ -64,7 +64,8 @@ def run_janitor(audit_dir: str, now: float, logs_max_age_s: float,
 
     ISS-0031 分档：logs/ 仅按年龄(体积微小不设容量档,90 天内的日志
     绝不被截图挤兑);shots/(含 client 子目录)双阈值;approval/ 超龄
-    临时文件并入截图档。审计根目录状态文件(estop-state 等)永不入清理面。
+    临时文件并入截图档。审计根目录非受管文件(历史状态文件化石等)
+    永不入清理面(ISS-0120:estop-state 机制已废除,残留化石同样豁免)。
     单文件删除失败不中断。
     """
     ap = AuditPaths(audit_dir)

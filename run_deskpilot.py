@@ -2,7 +2,8 @@
 
 冻结形态下各弹窗子进程入口：
   deskpilot.exe --approval-dialog <desc_path> <result_path> <timeout> [image] [enroll]
-  deskpilot.exe --freeze-notify <audit_dir> <remind_interval>
+  deskpilot.exe --freeze-notify <source> <ts> [remind_interval]
+      （ISS-0120：argv 改携带触发源/时间戳,状态文件通道已废除）
   deskpilot.exe --whitelist-manager <base_url>     （ISS-0012 E2 白名单管理窗口）
 （TkApprovalChannel / FreezeNotifier 在非冻结形态用 python -m 拉起弹窗；
 onefile 下 sys.executable 是本 exe 自身，-m 参数无效，须由此分发。）

@@ -1,26 +1,26 @@
 """冻结提示弹窗（详细设计 §11.6，ISS-0004）——独立子进程（Tk toast）。
 
-滑入弹出：冻结事实 + 触发来源 + [立即解冻] [稍后提醒] + 热键提示；
-250ms 轮询状态文件，任何来源复位后滑出自动消失。
+滑入弹出：冻结事实 + 触发来源 + [立即解冻] [稍后提醒] + 热键提示。
+ISS-0120：状态文件通道整体废除——触发源/时间戳由拉起参数传入
+（argv / 进程内 payload），本模块不再读任何状态文件；复位感知分两形态：
+进程内形态 250ms 轮询 is_frozen 回调（复位后滑出自动消失）；子进程形态
+由属主在复位边沿 terminate 解散（属主持有本轮 Popen 句柄）。
 「立即解冻」直达通道（ISS-0093）：进程内形态直调 on_reset 回调，
 子进程形态关窗并以退出码 EXIT_RESET 退出（零文件零接口）。
-本模块的纯逻辑函数（状态读取/重提醒判定/动画位移序列）
-不依赖 tkinter，可单独测试；main() 为生产弹窗入口。
+本模块的纯逻辑函数（重提醒判定/动画位移序列）不依赖 tkinter，
+可单独测试；main() 为生产弹窗入口。
 """
 
 from __future__ import annotations
 
-import json
 import sys
-from pathlib import Path
 
-from .freeze_notify import STATE_FILE
 from .i18n import tr
 from .monitors import TASKBAR_RESERVE
 
 FRAME_MS = 16               # 动画帧间隔（约 60fps）
 SLIDE_MS = 240              # 滑入/滑出时长（对称原则：同长反向）
-POLL_MS = 250               # 状态文件轮询间隔
+POLL_MS = 250               # 复位感知轮询间隔（is_frozen 回调,ISS-0120）
 WIN_W = 440                 # 弹窗尺寸
 WIN_H = 210
 MARGIN_RIGHT = 16           # 落位：主屏右下角
@@ -88,17 +88,12 @@ STYLE = {
 }
 
 
-def read_state(audit_dir: str) -> dict | None:
-    """读 estop-state.json；不存在/非法返回 None。"""
-    try:
-        return json.loads((Path(audit_dir) / STATE_FILE)
-                          .read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+# ISS-0120：read_state(audit_dir) 随状态文件通道整体删除——展示信息
+# （触发源/时间戳）改由拉起参数传入,本模块不再读任何状态文件。
 
 
-# ISS-0103：急停触发源显示侧翻译——state.source 携的是 estop 硬编码中文
-# 字面量(协议字段含显示串是设计异味,token 化改动面大,备案不实施);
+# ISS-0103：急停触发源显示侧翻译——拉起参数 source 携的是 estop 硬编码
+# 中文 字面量(协议字段含显示串是设计异味,token 化改动面大,备案不实施);
 # 显示侧映射已知来源到 i18n 键,未知来源原样透传(不静默吞)。
 _TRIGGER_SRC_KEYS = {
     "鼠标甩角": "estop.src.corner",
@@ -164,16 +159,22 @@ def slide_out_xs(screen_w: int, win_w: int = WIN_W) -> list[int]:
     return [x for x, _ in slide_out_frames(screen_w, win_w)]
 
 
-def build_window(parent, audit_dir: str, interval: float,
-                 target_screen: dict | None = None, on_reset=None):
+def build_window(parent, source: str, ts: str, interval: float,
+                 target_screen: dict | None = None, on_reset=None,
+                 is_frozen=None):
     """在 parent（共享 Tk root）线程内构建冻结提示 toast（Toplevel，ISS-0008 P6）。
 
-    状态机：SLIDE_IN → SHOWN ⇄ SNOOZED → SLIDE_OUT → 退出；
-    状态文件 frozen=false（任何来源复位）即滑出退出。
+    状态机：SLIDE_IN → SHOWN ⇄ SNOOZED → SLIDE_OUT → 退出。
+    source/ts（ISS-0120）：触发源与时间戳由拉起参数传入（spawn argv /
+    进程内 payload），不再读任何状态文件。
+    is_frozen（ISS-0120）：进程内形态注入复位感知回调（装配侧=
+    estop.is_frozen）——250ms 轮询,任何来源复位（frozen=false）即滑出
+    退出;子进程形态缺省 None（无回调=冻结态由属主 terminate 解散兜底,
+    轮询恒按仍冻结处理）。
     target_screen（ISS-0007 §6）：显示器 dict 时 toast 落该屏右下角
     （冻结调用方按鼠标所在屏传入；缺省保持主屏右下）。
     on_reset（ISS-0093 §9.1）：进程内形态注入「立即解冻」直调回调
-    （装配侧=estop.dialog_reset；点击直调,不写 req 文件、不读 state seq）；
+    （装配侧=estop.dialog_reset；点击直调,不写 req 文件）；
     子进程形态缺省 None（§9.2 退出码通道：点击=关窗+EXIT_RESET）。
     """
     import math
@@ -235,7 +236,11 @@ def build_window(parent, audit_dir: str, interval: float,
              bg=card_bg).place(x=18, y=13)
     tk.Label(win, text=tr("freeze.frozen"), fg=STYLE["title_fg"], bg=card_bg,
              font=("Microsoft YaHei UI", 13, "bold")).place(x=48, y=15)
-    src = tk.Label(win, text="", font=FG, fg=STYLE["source_fg"], bg=card_bg)
+    # ISS-0120：触发源/时间戳=拉起参数直显(不再读状态文件,一次性写入)
+    src = tk.Label(win, text=tr("freeze.source",
+                                source=source_display(str(source)),
+                                ts=str(ts)[:19]),
+                   font=FG, fg=STYLE["source_fg"], bg=card_bg)
     src.place(x=48, y=45)
     tk.Label(win, text=tr("freeze.allwrites"),
              font=FG, fg=STYLE["body_fg"], bg=card_bg).place(x=18, y=76)
@@ -243,15 +248,7 @@ def build_window(parent, audit_dir: str, interval: float,
              font=FG, fg=STYLE["hint_fg"], bg=card_bg).place(x=18, y=100)
 
     holder = {"state": "SLIDE_IN", "snooze_start": 0.0,
-              "frames": list(frames_in), "last_seq": None}
-
-    def refresh_source():
-        st = read_state(audit_dir)
-        if st:
-            holder["last_seq"] = int(st.get("seq", 0))
-            src.config(text=tr("freeze.source",
-                               source=source_display(str(st.get("source", ""))),
-                               ts=str(st.get("ts", ""))[:19]))
+              "frames": list(frames_in)}
 
     def on_reset_now():
         # ISS-0093 §9.1/9.2：解冻指令直达,零文件零接口——
@@ -336,11 +333,10 @@ def build_window(parent, audit_dir: str, interval: float,
 
     def poll():
         import time
-        st = read_state(audit_dir)
-        frozen = bool(st and st.get("frozen"))
+        # ISS-0120：复位感知=is_frozen 回调轮询(进程内形态);子进程形态
+        # 无回调(None)——恒按仍冻结处理,复位解散=属主 terminate 兜底
+        frozen = bool(is_frozen()) if is_frozen is not None else True
         state = holder["state"]
-        if st:
-            holder["last_seq"] = int(st.get("seq", 0))
         if state == "SHOWN":
             if next_action("SHOWN", frozen) == "slide_out_exit":
                 holder["state"] = "SLIDE_OUT"
@@ -356,12 +352,10 @@ def build_window(parent, audit_dir: str, interval: float,
                 holder["state"] = "SLIDE_IN"
                 holder["frames"] = list(frames_in)
                 win.deiconify()
-                refresh_source()
                 win.after(FRAME_MS, slide_step)
                 return
         win.after(POLL_MS, poll)
 
-    refresh_source()
     win.after(FRAME_MS, slide_step)
     return win
 
@@ -369,18 +363,20 @@ def build_window(parent, audit_dir: str, interval: float,
 def main() -> None:
     """独立子进程入口（非 daemon / stdio 回退路径）。
 
-    argv: <audit_dir> <remind_interval>
+    ISS-0120：argv 改为携带展示信息——<source> <ts> [remind_interval]
+    （原为 <audit_dir> <remind_interval>,状态文件通道已废除）。
     """
     import tkinter as tk
 
-    audit_dir = sys.argv[1]
-    interval = float(sys.argv[2]) if len(sys.argv) > 2 else 180.0
+    source = sys.argv[1] if len(sys.argv) > 1 else ""
+    ts = sys.argv[2] if len(sys.argv) > 2 else ""
+    interval = float(sys.argv[3]) if len(sys.argv) > 3 else 180.0
 
     root = tk.Tk()
     root.withdraw()
     # ISS-0046 B:单例互斥收口进 build_window(共享/子进程同锁);
     # 未抢到 → None,本进程直接退出(等价原"抢不到即退出")。
-    win = build_window(root, audit_dir, interval)
+    win = build_window(root, source, ts, interval)
     if win is None:
         return
     # 独立形态：本窗关闭即退出 mainloop（共享线程形态由服务托管，不绑此事件）

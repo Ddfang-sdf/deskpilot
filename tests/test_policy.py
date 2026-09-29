@@ -33,7 +33,8 @@ class TestLoadValid:
         assert "enter" in policy.l2_keys and "alt+f4" in policy.l3_keys
         # 可选节缺省默认值（DDS §5.9）
         assert policy.input_max_chars == 65536
-        assert policy.l0_during_freeze is True
+        # ISS-0120 适配:l0_during_freeze 放行口废止,Policy 键除名
+        assert not hasattr(policy, "l0_during_freeze")
         assert policy.corner_hold_ms == 1000        # ISS-0028 默认阈值
         assert policy.input_scenario_keys == frozenset({"backspace"})
         assert policy.input_control_types == frozenset({"Edit", "Document"})
@@ -47,13 +48,15 @@ class TestLoadValid:
         assert "notepad.exe" in policy.whitelist
 
     def test_custom_limits_and_estop(self, tmp_path):
-        """limits / estop 节显式配置时按配置加载。"""
+        """limits / estop 节显式配置时按配置加载。
+
+        ISS-0120 适配:l0_during_freeze 键废止——estop 节仅余
+        corner_hold_ms/freeze_remind_interval 可配。"""
         content = policy_yaml_dict(str(tmp_path / "audit"))
         content["limits"] = {"input_max_chars": 100}
-        content["estop"] = {"l0_during_freeze": False, "corner_hold_ms": 500}
+        content["estop"] = {"corner_hold_ms": 500}
         policy = load_policy(_write(tmp_path, content))
         assert policy.input_max_chars == 100
-        assert policy.l0_during_freeze is False
         assert policy.corner_hold_ms == 500
 
 

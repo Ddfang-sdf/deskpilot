@@ -74,7 +74,7 @@ flowchart LR
 > - To observe an approval outcome, your tool-call timeout must exceed 95 seconds.
 >
 > Emergency stop (freeze):
-> - The human can freeze this service at any time. While frozen, every write operation is refused with EMERGENCY_STOP.
+> - The human can freeze this service at any time. While frozen, every operation is refused with EMERGENCY_STOP (read-only tools included).（ISS-0120 同步修订：全拒含只读）
 > - Only the human can unfreeze (freeze-card button or hotkey). You have no unfreeze channel — never attempt one; stop operating and tell the human.
 >
 > Whitelist and levels:

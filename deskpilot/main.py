@@ -181,9 +181,10 @@ def _corner_loop(estop: EstopMonitor, notifier: FreezeNotifier,
                  audit: AuditLogger | None = None,
                  sleep: Callable[[float], None] = time.sleep,
                  stop: Callable[[], bool] | None = None) -> None:
-    """鼠标甩角轮询线程（50ms）；兼任弹窗子进程退出码消费（ISS-0093 §9.2）
-    与共享状态单向对账（ISS-0093 §9.4 v0.5：本地权威,只修共享不改本地）。
+    """鼠标甩角轮询线程（50ms）；兼任弹窗子进程退出码消费（ISS-0093 §9.2）。
 
+    ISS-0120：共享状态对账（ISS-0093 §9.4）随状态文件通道整体退役——
+    无文件即无对账对象,本循环不再承担对账。
     ISS-0092 ①线程异常守卫：循环体 try/except，单轮异常不杀线程
     （写回失败异常曾沿此链打死甩角线程→冻结卡死+解冻消费死）；
     节流审计「甩角轮询异常」（仅记首败，恢复时记一条含失败轮数，
@@ -200,7 +201,6 @@ def _corner_loop(estop: EstopMonitor, notifier: FreezeNotifier,
             pos = pyautogui.position()
             estop.check_corner(pos.x, pos.y)
             notifier.check_dialog_exit(estop)    # ISS-0093 §9.2:退出码消费
-            notifier.sync_local_with_shared_state(estop)
         except Exception as e:                              # noqa: BLE001
             failed_rounds += 1
             if failed_rounds == 1 and audit is not None:
@@ -282,8 +282,11 @@ def _warm_caches_with_audit(audit=None) -> None:
 
 def _start_estop_listeners(estop: EstopMonitor, audit: AuditLogger,
                            notifier: FreezeNotifier) -> None:
-    """启动急停监听线程（热键 + 甩角）；先写 frozen:false 清状态文件残留。"""
-    notifier.on_state_change(False, "服务启动")
+    """启动急停监听线程（热键 + 甩角）。
+
+    ISS-0120：启动写 frozen:false 清状态文件残留随状态文件通道整体
+    废除——冻结标志纯内存态,启动即未冻结,零文件动作。
+    """
     threading.Thread(target=_hotkey_loop, args=(estop, audit), daemon=True).start()
     threading.Thread(target=_corner_loop, args=(estop, notifier),
                      kwargs={"audit": audit}, daemon=True).start()
@@ -539,9 +542,10 @@ def _stage_whitelist(policy, base_policy, policy_path, local_path,
 
 
 def _resolve_shared_dir() -> str:
-    """属主面文件与急停邮箱共享目录(ISS-0084:锚 LOCALAPPDATA\\DeskPilot
+    """属主面文件(属主锁/心跳)共享目录(ISS-0084:锚 LOCALAPPDATA\\DeskPilot
     跨形态共享;ISS-0110:提为模块级缝——测试经 monkeypatch 重定向到
-    tmp 恢复全隔离,产品语义零改动)。"""
+    tmp 恢复全隔离,产品语义零改动;ISS-0120:急停状态文件已废除,
+    本目录不再承载冻结态)。"""
     return str(Path(os.environ.get("LOCALAPPDATA")
                     or str(Path.home())) / "DeskPilot")
 
@@ -553,19 +557,23 @@ def _stage_dialogs(policy, audit: AuditLogger) -> dict:
     dialog_service = get_dialog_service()         # ISS-0008 P6：弹窗线程常驻
     from .audit_paths import AuditPaths
     audit_paths = AuditPaths(policy.audit_dir)    # ISS-0010 B：受管目录归队
-    # ISS-0084:属主面文件与急停邮箱锚定 LOCALAPPDATA\DeskPilot(跨形态共享
-    # ——daemon(dist)与 stdio(repo)的审计目录分离,属主面/邮箱若跟随审计
-    # 目录则双世界分裂,v0.2 实证),与各形态自己的审计**日志**目录分离
+    # ISS-0084:属主面文件(属主锁/心跳)锚定 LOCALAPPDATA\DeskPilot(跨形态
+    # 共享——daemon(dist)与 stdio(repo)的审计目录分离,属主面若跟随审计
+    # 目录则双世界分裂,v0.2 实证),与各形态自己的审计**日志**目录分离;
+    # ISS-0120:急停状态文件(原「邮箱」)已整体废除,不再锚定任何目录
     from .ownership import install_last_will
     _shared_dir = _resolve_shared_dir()
-    notifier = FreezeNotifier(_shared_dir,
-                              remind_interval=policy.freeze_remind_interval,
-                              dialog_service=dialog_service, audit=audit)
+    # ISS-0120:FreezeNotifier 纯内存化(不再要共享目录/审计通道——
+    # 状态文件写/读/对账机制整体废除);展示信息经拉起参数传递
+    notifier = FreezeNotifier(remind_interval=policy.freeze_remind_interval,
+                              dialog_service=dialog_service)
     estop = EstopMonitor(policy.corner_hold_ms, time.monotonic, audit,
                          on_state_change=notifier.on_state_change)
     # ISS-0093 §9.1:freeze payload 注入进程内直调回调(模式同构
-    # enroll_notice 的 payload["on_undo"] 先例)
+    # enroll_notice 的 payload["on_undo"] 先例);
+    # ISS-0120:is_frozen 同路注入(弹窗复位感知轮询,替代状态文件轮询)
     notifier.on_reset = estop.dialog_reset
+    notifier.is_frozen = estop.is_frozen
     install_last_will(audit, "daemon" if "--daemon" in sys.argv else "stdio")
     return {"dialog_service": dialog_service, "audit_paths": audit_paths,
             "shared_dir": _shared_dir, "notifier": notifier, "estop": estop}
@@ -639,7 +647,9 @@ def _stage_runtime(policy, policy_path, estop, audit: AuditLogger,
                       executor=executor, audit=audit,
                       whitelist_admin=whitelist_admin,
                       revoke_channel=revoke_channel,
-                      secure_guard=SecureDesktopGuard(audit=audit))
+                      secure_guard=SecureDesktopGuard(audit=audit),
+                      # ISS-0120:冻结闸(call_tool 入口全等级一律拒)
+                      estop=estop)
     return {"executor": executor, "ctx": ctx}
 
 

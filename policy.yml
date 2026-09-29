@@ -85,7 +85,7 @@ limits:
   input_max_chars: 65536
 
 estop:
-  l0_during_freeze: true
+  # ISS-0120：l0_during_freeze 放行口废止——冻结=全等级一律拒绝(含 L0)
   corner_hold_ms: 1000     # ISS-0028：200→1000（sdfang 裁定,防误触）
 
 # ISS-0031 审计数据保留(sdfang 裁定):日志仅年龄 90 天;截图 90 天+450MB;

@@ -8,7 +8,11 @@
 - Executor.ocr_factory / Executor.ocr / Executor.execute（证据图）/
   get_ui_tree / get_clickable_map（结构回归）
 - DialogService(start/show/visible_latency_s)
-- FreezeNotifier.state_reads
+
+ISS-0120 退役登记(状态文件通道整体废除):P7 状态文件 mtime 快路
+(TestStateMtimeFastPath)与 FreezeNotifier.state_reads 观测口随文件
+机制一并退役——无文件即无读盘,快路无优化对象;「50ms tick 零文件 IO」
+由机制消亡本身保证(对账调用已从 _corner_loop 拆除)。
 """
 
 from __future__ import annotations
@@ -24,7 +28,6 @@ import pytest
 
 from deskpilot.estop import EstopMonitor
 from deskpilot.executor.core import Executor
-from deskpilot.freeze_notify import STATE_FILE, FreezeNotifier
 from deskpilot.httpd import HttpDaemon
 from deskpilot.dialog_service import DialogService
 
@@ -44,23 +47,6 @@ def fake_probe():
 def m3_executor(estop, tmp_path, clock, fake_probe):
     return Executor(estop, str(tmp_path / "audit"), poll_interval=0.02,
                     wait_timeout_max=5.0, clock=clock, probe=fake_probe)
-
-
-@pytest.fixture
-def spawn_log():
-    return []
-
-
-@pytest.fixture
-def notifier(tmp_path, spawn_log):
-    return FreezeNotifier(str(tmp_path), clock=time.monotonic,
-                          spawn=spawn_log.append)
-
-
-@pytest.fixture
-def estop_n(policy, clock, audit_log, notifier):
-    return EstopMonitor(policy.corner_hold_ms, clock, audit_log,
-                        on_state_change=notifier.on_state_change)
 
 
 def _post_json(url: str, payload: dict, timeout: float = 5.0) -> tuple[int, dict]:
@@ -348,24 +334,3 @@ class TestDialogService:
         svc.start()
         assert svc.thread_count == 1
         svc.stop()
-
-
-# ---------- P7 状态文件 mtime 快路 ----------
-
-class TestStateMtimeFastPath:
-    """场景:共享状态未变时 tick 不重复读盘。
-    前提:目录内已有一份冻结状态文件。
-    步骤:连续两次 sync;再经 on_state_change 改写一次状态后 sync。
-    预期:前两次 sync 只读一次盘;改写后再读一次。
-    断言:state_reads 观测口计数(直出)。"""
-
-    def test_unchanged_state_skips_read(self, tmp_path, notifier, estop_n):
-        estop_n.on_trigger_hotkey()                # 写出共享状态
-        notifier.sync_local_with_shared_state(estop_n)
-        n1 = notifier.state_reads
-        notifier.sync_local_with_shared_state(estop_n)
-        assert notifier.state_reads == n1          # mtime 未变 → 零新读取
-        estop_n.dialog_reset()                     # 状态变化 → mtime 变
-        # ISS-0093 §11 适配:复位手段 cli_reset→dialog_reset(载体更名,行为钉不动)
-        notifier.sync_local_with_shared_state(estop_n)
-        assert notifier.state_reads == n1 + 1

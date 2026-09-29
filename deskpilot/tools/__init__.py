@@ -1,6 +1,9 @@
 """工具层（详细设计 §12–§14）。
 
 每个工具为公开入口函数。路由：
+- 冻结闸（ISS-0120）：estop 冻结=全等级一律拒绝 EMERGENCY_STOP（含 L0
+  感知/L1 直调;与 ISS-0087 安全桌面闸同位置同形态;submit() G0 维持
+  作纵深防御）；
 - L0 只读工具 → 执行层只读面（不经强制层），写审计轻量记录；
 - L1 无绑定工具（move / wait_for_window）→ 执行层直调；
 - 需绑定工具与 L2 写工具 → 强制层四道闸；
@@ -14,9 +17,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Mapping
 
-from ..enforcement import Enforcement
-from ..errors import (AMBIGUOUS_TARGET, INTERNAL_ERROR, SECURE_DESKTOP,
-                      TARGET_NOT_FOUND, ExecutorError, InvalidParamsError)
+from ..enforcement import FREEZE_REFUSED_MSG, Enforcement
+from ..errors import (AMBIGUOUS_TARGET, EMERGENCY_STOP, INTERNAL_ERROR,
+                      SECURE_DESKTOP, TARGET_NOT_FOUND, ExecutorError,
+                      InvalidParamsError)
 from ..audit_events import (EV_SECURE_DESKTOP_REJECTED,
                             EV_WHITELIST_REMOVED_VIA_AI)
 from ..mcp_server import validate_call
@@ -55,6 +59,7 @@ class ToolContext:
     whitelist_admin: Any = None     # ISS-0012 E2/E3：白名单运行期管理
     revoke_channel: Any = None      # ISS-0012 E3：AI 请求撤回的人类确认通道
     secure_guard: Any = None        # ISS-0087：安全桌面守卫(缺省=真检测默认守卫)
+    estop: Any = None               # ISS-0120：冻结闸(缺省=None=闸不启用,生产必装)
 
 
 def call_tool(ctx: ToolContext, tool: str, raw_params: Mapping[str, Any]) -> ToolResult:
@@ -73,6 +78,15 @@ def call_tool(ctx: ToolContext, tool: str, raw_params: Mapping[str, Any]) -> Too
             ok=False, error_code=SECURE_DESKTOP,
             message="安全桌面激活（锁屏/UAC 裁决中）：人类不可视，一切操作"
                     "（含截屏/读取）已禁止；人类回到桌面后自动恢复，请稍后重试")
+    # ISS-0120：急停冻结=全等级一律拒绝（含 L0 感知/L1 直调,ISS-0119 收口）
+    # ——与上方安全桌面闸同位置同形态;enforcement.submit() 的 G0 维持作
+    # 纵深防御（直调 Enforcement 的消费方与 L3 审批中途复核仍受闸）。
+    # 冻结期间每一次 AI 调用尝试都落轻量审计（拒绝面可观测）。
+    if ctx.estop is not None and ctx.estop.is_frozen():
+        _light_audit(ctx, tool, dict(raw_params), FREEZE_REFUSED_MSG,
+                     time.monotonic(), reason=EMERGENCY_STOP)
+        return ToolResult(ok=False, error_code=EMERGENCY_STOP,
+                          message=FREEZE_REFUSED_MSG)
     try:
         params = validate_call(tool, raw_params, ctx.policy)
     except InvalidParamsError as e:

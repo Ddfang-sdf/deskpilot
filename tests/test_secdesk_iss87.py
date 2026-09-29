@@ -195,14 +195,16 @@ class TestFailClosedAndRecovery:
 
 
 class TestOrdinaryFreezeBoundaryUnchanged:
-    """sd07:普通(甩角/热键)冻结的既有边界不回退——写拒 L0 放行。"""
+    """sd07:普通(甩角/热键)冻结的边界——ISS-0120 起升级为全等级一律拒。"""
 
     def test_sd07_ordinary_freeze_boundary(self, policy, bindings, approvals,
                                            audit_log, bound_record, clock):
-        """sd07(单元,整改④不弱化既有):estop 经热键入口真冻结 +
-        detector=False → click 仍 EMERGENCY_STOP(写禁),
-        screenshot 仍放行(ISS-0003 冻结期 L0 边界不回退)。
-        红期即绿(边界钉:本单不得改变普通冻结语义)。"""
+        """sd07(单元):estop 经热键入口真冻结 + detector=False →
+        click EMERGENCY_STOP(写拒,不变),screenshot 也 EMERGENCY_STOP。
+        ISS-0120 适配:冻结语义升级为全拒(含 L0)——原钉「冻结期 L0 放行」
+        随 l0_during_freeze 放行口废止翻转为「L0 同拒」;安全桌面闸与
+        冻结闸各自独立(本用例 detector=False,安全桌面闸不参与)。
+        红期即绿→翻转适配(本单语义已迭代,钉意=两闸边界不混淆)。"""
         estop = EstopMonitor(policy.corner_hold_ms, clock, audit_log)
         estop.on_trigger_hotkey()               # 真实冻结(公开入口)
         assert estop.is_frozen() is True        # 前提:已冻结
@@ -212,11 +214,13 @@ class TestOrdinaryFreezeBoundaryUnchanged:
         ex = _ExecStub()
         guard = SecureDesktopGuard(detector=lambda: False, audit=audit_log)
         ctx = ToolContext(policy=policy, enforcement=enf, bindings=bindings,
-                          executor=ex, audit=audit_log, secure_guard=guard)
+                          executor=ex, audit=audit_log, secure_guard=guard,
+                          estop=estop)          # ISS-0120:冻结闸接线
         r_click = call_tool(ctx, "click",
                             {"token": bound_record.token, "x": 300, "y": 300})
         assert r_click.ok is False
         assert r_click.error_code == errors.EMERGENCY_STOP   # 写仍拒(直出)
         r_ss = call_tool(ctx, "screenshot", {"scope": "fullscreen"})
-        assert r_ss.ok is True                  # L0 仍放行(直出)
-        assert ex.calls == ["screenshot"]
+        assert r_ss.ok is False                 # ISS-0120:L0 同拒(直出)
+        assert r_ss.error_code == errors.EMERGENCY_STOP
+        assert ex.calls == []                   # 执行层零接触(桩记录直出)

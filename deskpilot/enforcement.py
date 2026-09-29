@@ -34,6 +34,10 @@ from .whitelist_admin import NEVER_ENROLL, WhitelistAdmin
 _LEVEL_ORDER = {L0: 0, L1: 1, L2: 2, L3: 3}
 _TEXT_TOOLS = {"type_text", "type_element", "set_clipboard"}
 
+# ISS-0120：冻结拒绝消息单源——冻结=一切操作已拒绝(含 L0 感知;
+# tools.call_tool 入口闸与下方 G0 双检查共用同一文案)
+FREEZE_REFUSED_MSG = "急停冻结中：一切操作已拒绝，等待人类复位"
+
 
 # ---------- ISS-0017 B：提权级别解析（公开接缝，测试可替身） ----------
 
@@ -140,7 +144,7 @@ class Enforcement:
         # G0 冻结检查（最先，详细设计 §8.7）
         if self._estop.is_frozen():
             return self._deny(request, level, EMERGENCY_STOP,
-                              "急停冻结中：停止一切写尝试，等待人类复位", t0)
+                              FREEZE_REFUSED_MSG, t0)
 
         # 闸一 绑定校验（INV-1；launch_app 豁免，见 §8.7 豁免规则）
         binding: BindingRecord | None = None
@@ -295,7 +299,7 @@ class Enforcement:
             # 同步等待裁决期间可能已触发急停、目标窗口可能已失效
             if self._estop.is_frozen():
                 return self._deny(request, eff, EMERGENCY_STOP,
-                                  "急停冻结中：停止一切写尝试，等待人类复位", t0)
+                                  FREEZE_REFUSED_MSG, t0)
             if binding is not None and \
                     self._bindings.validate(request.binding_token) is None:
                 return self._deny(request, eff, NO_BINDING,

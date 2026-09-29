@@ -82,8 +82,13 @@ class TestSeparationAndImmunity:
         assert stats["deleted"] == 2                          # 总数兼容(直出)
 
     def test_au04_root_state_files_immune(self, tmp_path):
+        """TC-AU-04:审计根目录状态文件豁免(永不入清理面)。
+
+        ISS-0120 适配:estop-state.json 机制已废除(纯内存态)——本钉的
+        钉意收窄为结构守卫:根目录文件(含历史化石残留)永不入清理面
+        (janitor 只扫 logs/shots/approval 受管子目录),断言行不动。"""
         d = tmp_path / "audit"
-        _touch(d / "estop-state.json", 100 * DAY)
+        _touch(d / "estop-state.json", 100 * DAY)   # 化石残留形态
         _touch(d / "logs" / "audit-old.jsonl", 100 * DAY)
         run_janitor(str(d), time.time(),
                     logs_max_age_s=90 * DAY,

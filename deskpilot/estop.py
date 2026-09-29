@@ -5,6 +5,9 @@
 通道（ISS-0093：CLI/HTTP/req 文件邮箱三通道已收口删除——文件的存在
 不构成人类意愿的证明，持 MCP 的 AI 可自行复现）。复位组合键永不进入
 任何按键许可表。
+ISS-0120：冻结标志纯内存态（本类 _frozen 为唯一权威），estop-state.json
+状态文件通道整体废除——文件=AI 可读写的旁路面;冻结期 MCP 工具面
+全等级一律拒绝（tools.call_tool 入口闸 + enforcement G0 双检查）。
 """
 
 from __future__ import annotations

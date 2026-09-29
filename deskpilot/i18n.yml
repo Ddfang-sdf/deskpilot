@@ -16,7 +16,7 @@ en:
 
   freeze.title: "DeskPilot E-Stop"
   freeze.frozen: "DeskPilot is frozen"
-  freeze.allwrites: "All AI write operations are refused (EMERGENCY_STOP)"
+  freeze.allwrites: "All AI operations are refused (EMERGENCY_STOP)"
   freeze.hotkey_hint: "Press Ctrl+Shift+F11 to unfreeze anytime — this window dismisses itself"
   freeze.source: "Trigger: {source} · {ts}"
   freeze.btn.reset_now: "Unfreeze now"
@@ -119,7 +119,7 @@ en:
     - To observe an approval outcome, your tool-call timeout must exceed 95 seconds.
 
     Emergency stop (freeze):
-    - The human can freeze this service at any time. While frozen, every write operation is refused with EMERGENCY_STOP.
+    - The human can freeze this service at any time. While frozen, every operation is refused with EMERGENCY_STOP (read-only tools included).
     - Only the human can unfreeze (freeze-card button or hotkey). You have no unfreeze channel — never attempt one; stop operating and tell the human.
 
     Whitelist and levels:
@@ -144,7 +144,7 @@ zh-CN:
 
   freeze.title: "DeskPilot 急停"
   freeze.frozen: "DeskPilot 已冻结"
-  freeze.allwrites: "AI 的写操作已全部拒绝（EMERGENCY_STOP）"
+  freeze.allwrites: "AI 的一切操作已拒绝（EMERGENCY_STOP）"
   freeze.hotkey_hint: "可随时按 Ctrl+Shift+F11 直接解冻，本窗口会自动消失"
   freeze.source: "触发：{source} · {ts}"
   freeze.btn.reset_now: "立即解冻"

@@ -4,23 +4,30 @@
 可自行解冻(§2 实证);裁定=解冻入口收敛为「弹窗点击+热键」人类独占。
 
 层级分布(§10 表逐行落码):
-- 单元:TC-93-01/03/04/05/07(替身/桩允许,断言在返回值/桩记录/盘上直读)
+- 单元:TC-93-01/04/05/07(替身/桩允许,断言在返回值/桩记录)
 - 形态:TC-93-02/06/11(源码直读检索,无执行)
 - assembly:TC-93-08/09(含替身 Popen,按 §3.2 降级命名,见类 docstring)
 - 集成:TC-93-10(真 HttpDaemon 零 mock,断言在 HTTP 响应体)、
         TC-93-12(真 EstopMonitor+FreezeNotifier+DialogService 真 Tk,
         本机实测 tkinter 可用,无需降级 assembly)
 
-入口(设计):estop.dialog_reset / FreezeNotifier.sync_local_with_shared_state
-/ freeze_dialog.build_window(on_reset=) / DialogService.show→_dispatch /
-FreezeNotifier.check_dialog_exit(§9.2 语义,方法名设计未定,见 TC-93-08 注)
+入口(设计):estop.dialog_reset / freeze_dialog.build_window(on_reset=)
+/ DialogService.show→_dispatch / FreezeNotifier.check_dialog_exit(§9.2)
 / HttpDaemon HTTP 外表面 / main.py·httpd.py·estop.py·freeze_*.py 源码。
 
 断言出处:is_frozen() 返回值 / 审计 JSONL 记录对象 / 桩调用记录 /
 目录 glob 直读 / HTTP 响应体 error_code / 源码文本检索——均直出,无中间转换。
 
-P1 红态预期:TC-93-01 绿(语义平移,行为已存在);TC-93-02~12 红,
-红色全部落在未实现行为(三通道未删/直调未接/退出码通道空壳/同步未单向化)。
+ISS-0120 退役登记(状态文件通道整体废除,冻结标志纯内存态):
+- TC-93-03(TestSyncOneWayOnly 两条,§9.4 共享对账单向化)退役——
+  无文件即无对账对象,E7 旁路(直写状态文件解冻)随通道消亡从根上
+  消失;「直写文件不得解冻」语义由「无任何状态文件可写」(TC-120-05)
+  继承钉守;
+- TC-93-04/05/07/12 适配:build_window 签名改 source/ts 拉起参数
+  (不再传 audit_dir),前提不再铺 estop-state.json;FreezeNotifier
+  装配纯内存化(不再传目录/审计),is_frozen 回调同路注入;
+- TC-93-08/09 适配:FreezeNotifier 构造除名 audit 形参(写失败/对账
+  审计随文件通道退役),断言语义(退出码 73=解冻)不变。
 """
 
 from __future__ import annotations
@@ -39,7 +46,7 @@ import pytest
 from deskpilot.audit import AuditLogger
 from deskpilot.estop import EstopMonitor
 from deskpilot.freeze_dialog import EXIT_RESET
-from deskpilot.freeze_notify import STATE_FILE, FreezeNotifier
+from deskpilot.freeze_notify import FreezeNotifier
 from deskpilot.httpd import HttpDaemon
 
 from deskpilot.audit_events import (
@@ -75,11 +82,8 @@ def tk_rig(monkeypatch):
     fd.release_singleton()          # 替身窗无 Destroy 事件,互斥须手动放(iss103 先例)
 
 
-def _write_state(dir_path: Path, frozen: bool, seq: int,
-                 source: str = "热键 Ctrl+Shift+F12") -> None:
-    (dir_path / STATE_FILE).write_text(json.dumps(
-        {"frozen": frozen, "seq": seq, "source": source, "ts": "t"},
-        ensure_ascii=False), encoding="utf-8")
+# ISS-0120 适配:_write_state 铺盘辅助随状态文件通道废除删除——
+# 弹窗展示信息(source/ts)改由 build_window 拉起参数传入。
 
 
 # ---------- TC-93-01 弹窗直调复位(语义平移) ----------
@@ -144,62 +148,6 @@ class TestThreeChannelsSourcePurged:
             "main.py argv 分派仍含 --reset 分支(CLI 复位通道未删)"
 
 
-# ---------- TC-93-03 state 同步单向化(E7 关闭) ----------
-
-class TestSyncOneWayOnly:
-    """TC-93-03(单元,§9.4 v0.5):sync_local_with_shared_state 单向化。
-
-    场景:E7 旁路——直写 estop-state.json frozen:false 不得解冻本地;
-    反向(v0.5 裁决)——共享 frozen:true 不灌回本地,本地权威修共享(fg04)。
-    断言:is_frozen() 返回值直出;审计 JSONL 无「复位-共享同步」直读;
-    盘上 shared 文件直读。
-    红态:现状 shared.frozen=false 会调 shared_sync_reset 本地复位(E7 开)
-    ——红在未实现行为(复位方向未关闭)。
-    """
-
-    def test_tc93_03_shared_false_never_resets_local(self, tmp_path, policy,
-                                                     clock, audit_log):
-        shared = tmp_path / "shared"
-        shared.mkdir()
-        notifier = FreezeNotifier(str(shared), clock=time.monotonic,
-                                  spawn=lambda *a, **k: None, audit=audit_log)
-        estop = EstopMonitor(policy.corner_hold_ms, clock, audit_log,
-                             on_state_change=notifier.on_state_change)
-        estop.on_trigger_hotkey()                # 本地冻结,共享 frozen:true seq=1
-        assert estop.is_frozen() is True
-        _write_state(shared, False, 2, "另一进程")   # E7:旁路直写 shared false
-        notifier.sync_local_with_shared_state(estop)
-        assert estop.is_frozen() is True, \
-            "共享 frozen:false 不得本地复位(复位方向已关闭)"
-        events = read_audit(str(tmp_path / "audit"))
-        assert [e for e in events
-                if e.get("event") == EV_ESTOP_RESET
-                and "共享同步" in e.get("detail", "")] == [], \
-            "「复位-共享同步」事件已退役,不得再产生"
-
-    def test_tc93_03_reverse_shared_true_repairs_shared(self, tmp_path, policy,
-                                                        clock, audit_log):
-        """反向(v0.5 裁决修正):本地未冻 ∧ 共享 frozen:true → 沿用 fg04
-        「本地权威防假象」语义——本地不冻,共享被修复为 frozen:false。
-
-        P2 裁决(ISS-0093 v0.5):v0.4 设计「灌回本地冻结」与 ISS-0092 fg04
-        冲突,定案沿用 fg04 语义;本条为授权修正,非私改测试迁就实现。
-        断言:is_frozen() 返回值直出;盘上 shared 文件 json 直读。"""
-        shared = tmp_path / "shared"
-        shared.mkdir()
-        _write_state(shared, True, 7, "鼠标甩角")
-        notifier = FreezeNotifier(str(shared), clock=time.monotonic,
-                                  spawn=lambda *a, **k: None, audit=audit_log)
-        estop = EstopMonitor(policy.corner_hold_ms, clock, audit_log)
-        assert estop.is_frozen() is False        # 前提:本地未冻结
-        notifier.sync_local_with_shared_state(estop)
-        assert estop.is_frozen() is False, \
-            "共享 frozen:true 不得灌回本地(本地权威,fg04 语义沿用)"
-        st = json.loads((shared / STATE_FILE).read_text(encoding="utf-8"))
-        assert st["frozen"] is False, \
-            "共享假象须被修复为 frozen:false(盘上直读)"
-
-
 # ---------- TC-93-04/05/07 弹窗直调(进程内形态) ----------
 
 class TestDialogDirectReset:
@@ -209,16 +157,16 @@ class TestDialogDirectReset:
     def test_tc93_04_dialog_on_reset_no_req_file(self, tk_rig, tmp_path):
         """TC-93-04(单元,§9.1):build_window(on_reset=桩),SHOWN 态点击
         「立即解冻」→ on_reset 被调一次;audit 目录零 .req 文件。
-        前提:Tk 替身;estop-state.json frozen:true seq=1 在盘。
+        前提:Tk 替身。
         断言:桩调用记录直出;目录 glob 直读为空。
-        红态:现状点击写 estop-reset-<seq>.req 且不认 on_reset ——
-        桩零调用 + req 落盘,双红均落在未实现行为。"""
+        ISS-0120 适配:展示信息(source/ts)改由拉起参数传入(签名从
+        audit_dir 改为 source/ts),前提不再铺 estop-state.json。"""
         import deskpilot.freeze_dialog as fd
         from deskpilot.i18n import tr
 
-        _write_state(tmp_path, True, 1)
         calls: list[str] = []
-        fd.build_window(object(), audit_dir=str(tmp_path), interval=180.0,
+        fd.build_window(object(), source="热键 Ctrl+Shift+F12",
+                        ts="2026-09-29T18:00:00+08:00", interval=180.0,
                         on_reset=lambda: calls.append("reset"))
         tk_rig.pump(16)                              # 泵至 SHOWN(15 帧+1 迁移)
         click = tk_rig.button_command(tr("freeze.btn.reset_now"))
@@ -234,26 +182,29 @@ class TestDialogDirectReset:
         收到 on_reset=payload 值。
         前提:最末端 build_window 为记录替身(同 iss13 R2 先例),其余真实。
         断言:替身工厂入参记录直出。
-        红态:现状 _default_factory 不透传 on_reset(dialog_service.py:113-116)
-        ——替身收到 on_reset=None,红在未接线。"""
+        ISS-0120 适配:payload/签名随纯内存化改造——audit_dir 键除名,
+        source/ts/is_frozen 入 payload 并透传给 build_window。"""
         import deskpilot.freeze_dialog as fd
         from deskpilot.dialog_service import DialogService
 
         received: list[dict] = []
 
-        def rec_build_window(parent, audit_dir, interval,
-                             target_screen=None, on_reset=None):
-            received.append({"audit_dir": audit_dir, "interval": interval,
-                             "on_reset": on_reset})
+        def rec_build_window(parent, source, ts, interval,
+                             target_screen=None, on_reset=None, is_frozen=None):
+            received.append({"source": source, "ts": ts, "interval": interval,
+                             "on_reset": on_reset, "is_frozen": is_frozen})
 
         monkeypatch.setattr(fd, "build_window", rec_build_window)
         sentinel = object()
+        frozen_fn = object()
         inner = DialogService()                  # 默认装配:触达真实 _default_factory
         svc = DialogService(window_factory=inner._default_factory)
         svc.start()
         try:
-            svc.show("freeze", {"audit_dir": "a", "interval": 180.0,
-                                "on_reset": sentinel})
+            svc.show("freeze", {"source": "热键 Ctrl+Shift+F12",
+                                "ts": "2026-09-29T18:00:00+08:00",
+                                "interval": 180.0,
+                                "on_reset": sentinel, "is_frozen": frozen_fn})
             deadline = time.monotonic() + 5.0
             while not received and time.monotonic() < deadline:
                 time.sleep(0.02)
@@ -262,18 +213,21 @@ class TestDialogDirectReset:
         assert len(received) == 1
         assert received[0]["on_reset"] is sentinel, \
             "freeze payload 的 on_reset 须透传给 build_window(入参记录直出)"
+        assert received[0]["source"] == "热键 Ctrl+Shift+F12"
+        assert received[0]["is_frozen"] is frozen_fn
 
     def test_tc93_07_subprocess_click_exits_with_reset_code(self, tk_rig,
                                                             tmp_path):
         """TC-93-07(单元,§9.2 发送侧):子进程模式 build_window(on_reset=None),
         点击「立即解冻」→ 抛 SystemExit 且 code==EXIT_RESET(73)。
         断言:pytest.raises(SystemExit).value.code 直出;EXIT_RESET 常量直读==73。
-        红态:现状点击走写 req 分支,不抛 SystemExit(DID NOT RAISE)。"""
+        ISS-0120 适配:签名改 source/ts 拉起参数(同 TC-93-04),前提不再
+        铺 estop-state.json。"""
         import deskpilot.freeze_dialog as fd
         from deskpilot.i18n import tr
 
-        _write_state(tmp_path, True, 1)
-        fd.build_window(object(), audit_dir=str(tmp_path), interval=180.0,
+        fd.build_window(object(), source="热键 Ctrl+Shift+F12",
+                        ts="2026-09-29T18:00:00+08:00", interval=180.0,
                         on_reset=None)           # 子进程形态:无进程内回调
         tk_rig.pump(16)                              # 泵至 SHOWN
         click = tk_rig.button_command(tr("freeze.btn.reset_now"))
@@ -315,26 +269,26 @@ class _FakePopen:
 class TestChildExitChannelAssembly:
     """TC-93-08/09(assembly,§3.2 降级命名:含替身 Popen,不授 integration 标签)。
 
-    真实部件清单:EstopMonitor(真冻结态机+真审计)、FreezeNotifier 本体、
-    盘上 estop-state.json(临时目录真文件)。
+    真实部件清单:EstopMonitor(真冻结态机+真审计)、FreezeNotifier 本体。
     替身清单:_FakePopen(poll→预设退出码;真实子进程弹窗不起)。
     断层面:弹窗子进程本体与其真实退出行为(Tk 子进程由 TC-93-07 发送侧
     与 TC-93-12 真 Tk 链覆盖)。
+
+    ISS-0120 适配:真实部件清单不再含「盘上 estop-state.json」(状态文件
+    通道废除);FreezeNotifier 构造除名 audit 形参(写失败/对账审计随
+    文件通道退役)。
 
     入口:FreezeNotifier.check_dialog_exit(estop)——§9.2「监听循环 poll」
     语义的设计落点;设计 §10 未给方法名(测试设计表步骤仅写「触发监听
     poll 一轮」),本测试按既有 check_* 命名惯例拟定,已上报裁决。
     断言:is_frozen() 返回值直出。
-    红态:check_dialog_exit 为 P1 空壳(NotImplementedError)——
-    红在退出码消费未实现。
     """
 
-    def _freeze_with_popen(self, tmp_path, policy, clock, audit_log, code):
+    def _freeze_with_popen(self, policy, clock, audit_log, code):
         popen = _FakePopen(code)
         spawned: list = []
         notifier = FreezeNotifier(
-            str(tmp_path), clock=time.monotonic,
-            spawn=lambda d: spawned.append(popen) or popen, audit=audit_log)
+            spawn=lambda *a: spawned.append(popen) or popen)
         estop = EstopMonitor(policy.corner_hold_ms, clock, audit_log,
                              on_state_change=notifier.on_state_change)
         estop.on_trigger_hotkey()                # 冻结边沿 → 本轮句柄产生
@@ -342,29 +296,26 @@ class TestChildExitChannelAssembly:
         assert spawned == [popen]                # spawn 真被调(桩记录直出)
         return notifier, estop
 
-    def test_tc93_08_exit_code_73_resets(self, tmp_path, policy, clock,
-                                         audit_log):
+    def test_tc93_08_exit_code_73_resets(self, policy, clock, audit_log):
         """TC-93-08(assembly,§9.2 接收侧):子进程退出码 73 → estop 复位。"""
-        notifier, estop = self._freeze_with_popen(tmp_path, policy, clock,
+        notifier, estop = self._freeze_with_popen(policy, clock,
                                                   audit_log, EXIT_RESET)
         notifier.check_dialog_exit(estop)        # 监听循环 poll 一轮
         assert estop.is_frozen() is False, \
             "退出码 73(人类点击「立即解冻」)须触发 dialog_reset 复位"
 
-    def test_tc93_09_non_73_exit_code_keeps_frozen(self, tmp_path, policy,
-                                                   clock, audit_log):
+    def test_tc93_09_non_73_exit_code_keeps_frozen(self, policy, clock,
+                                                   audit_log):
         """TC-93-09(assembly,§9.2):退出码 1(异常退出)/ None(仍在运行)
         不具解冻语义 → 仍冻结。"""
-        notifier, estop = self._freeze_with_popen(tmp_path, policy, clock,
+        notifier, estop = self._freeze_with_popen(policy, clock,
                                                   audit_log, 1)
         notifier.check_dialog_exit(estop)
         assert estop.is_frozen() is True, \
             "非 73 退出码不得解冻(关窗/被杀非解冻语义)"
 
-        p2 = tmp_path / "p2"
-        p2.mkdir()
-        notifier2, estop2 = self._freeze_with_popen(p2, policy,
-                                                    clock, audit_log, None)
+        notifier2, estop2 = self._freeze_with_popen(policy, clock,
+                                                    audit_log, None)
         notifier2.check_dialog_exit(estop2)
         assert estop2.is_frozen() is True, \
             "子进程仍在运行(poll=None)不得解冻"
@@ -432,15 +383,15 @@ class TestFullChainNoReqOnDisk:
 
     场景:冻结→经 DialogService(真 Tk 线程)弹窗→人类点击「立即解冻」
     →复位;全程零文件中转。
-    前提:真 EstopMonitor + FreezeNotifier(临时 shared 目录)+ DialogService
+    前提:真 EstopMonitor + FreezeNotifier(纯内存态,ISS-0120)+ DialogService
     真 Tk(本机 2026-09-22 实测 tkinter.Tk 可起,无需按 §3.2 降级 assembly);
-    真实 daemon 在线时 skip(单例互斥/共享目录冲突,同 fg05 环境守卫)。
+    真实 daemon 在线时 skip(单例互斥冲突,同 fg05 环境守卫)。
     步骤:on_trigger_hotkey → 等窗至 SHOWN → invoke「立即解冻」按钮。
-    预期:复位成功;audit 目录自始至终零 estop-reset-*.req;
+    预期:复位成功;临时目录自始至终零 estop-reset-*.req;
     审计 detail=「冻结提示弹窗」。
     断言:is_frozen() 直出;目录 glob 直读为空;审计记录 detail 直读。
-    红态:现状 payload 无 on_reset、点击写 req 文件 —— req 落盘 +
-    frozen 未复位,双红均落在未实现行为。
+    ISS-0120 适配:FreezeNotifier 纯内存化装配(不再传 shared 目录/审计),
+    is_frozen 回调同路注入(弹窗复位感知轮询,替代状态文件轮询)。
     """
 
     def test_tc93_12_full_chain_dialog_click_no_req(self, tmp_path, policy):
@@ -459,14 +410,15 @@ class TestFullChainNoReqOnDisk:
         audit = AuditLogger(str(audit_dir))
         svc = DialogService()                    # 默认装配:真 Tk 线程
         svc.start()
-        notifier = FreezeNotifier(str(shared), clock=time.monotonic,
-                                  dialog_service=svc, audit=audit)
+        notifier = FreezeNotifier(dialog_service=svc)
         estop = EstopMonitor(policy.corner_hold_ms, time.monotonic, audit,
                              on_state_change=notifier.on_state_change)
         # v0.6 装配备案修正(已裁决授权):镜像 main.py 生产接线——
         # 冻结 payload 的 on_reset 由装配侧注入 estop.dialog_reset(§9.1);
         # P1 前提漏此行属测试 bug,此处只补接线,断言零改动。
         notifier.on_reset = estop.dialog_reset
+        # ISS-0120 适配:镜像 main.py 生产接线——is_frozen 同路注入
+        notifier.is_frozen = estop.is_frozen
         reset_text = tr("freeze.btn.reset_now")
         clicked = threading.Event()
 

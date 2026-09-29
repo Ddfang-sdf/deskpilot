@@ -62,8 +62,10 @@ class TestButtonMeasuredWidth:
         monkeypatch.setattr(fd, "_measure_text", lambda s: 170)   # 替身测量缝
         monkeypatch.setenv("DESKPILOT_LOCALE", "en")
         try:
-            fd.build_window(object(), audit_dir=str(ROOT / "audit"),
-                            interval=180)
+            # ISS-0120 适配:build_window 签名改 source/ts 拉起参数
+            # (状态文件通道废除,不再传 audit_dir)
+            fd.build_window(object(), source="鼠标甩角",
+                            ts="2026-09-29T18:00:00+08:00", interval=180)
         finally:
             fd.release_singleton()   # 替身窗无 Destroy 事件,单例互斥须手动放
         snooze = [p for t, p in rec.places if "Remind" in t]

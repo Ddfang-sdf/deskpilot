@@ -142,7 +142,10 @@ class TestAuditPaths:
 
 class TestCleanupPolicyFields:
     """场景:policy.yml 缺失 cleanup 配置时按默认;显式配置时按值加载。
-    断言:load_policy 后四个字段值(直出)。"""
+    断言:load_policy 后四个字段值(直出)。
+
+    ISS-0120 适配:夹具 YAML 的 estop.l0_during_freeze 键除名(放行口
+    废止)——与本类被测面(cleanup 字段)无关,仅随键退役清场。"""
 
     def _write(self, tmp_path, cleanup_yaml: str = ""):
         base = (tmp_path / "policy.yml")
@@ -163,7 +166,6 @@ timeouts:
 limits:
   input_max_chars: 65536
 estop:
-  l0_during_freeze: true
   corner_hold_ms: 200
 audit_dir: ./audit
 {cleanup_yaml}""", encoding="utf-8")

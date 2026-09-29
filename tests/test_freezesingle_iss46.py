@@ -147,19 +147,22 @@ class TestSharedDirIsolation:
 
 class TestFreezeDialogSingletonGuard:
     def test_tc46_03_build_skipped_when_mutex_held(self, monkeypatch):
+        """ISS-0120 适配:build_window 签名改 source/ts 拉起参数
+        (状态文件通道废除,不再传 audit_dir);互斥语义钉不动。"""
         import deskpilot.freeze_dialog as fd
         monkeypatch.setattr(fd, "acquire_singleton", lambda: False)
         toplevel = Mock()
         # faketk-guard:豁免——unittest.Mock 标准缝(断言走 Mock API,
         # ISS-0109 v0.2 登记;变量形 RHS 无行内 Mock(,显式标记)
         monkeypatch.setattr("tkinter.Toplevel", toplevel)
-        win = fd.build_window(Mock(), "dummy", 180.0,
+        win = fd.build_window(Mock(), "dummy", "t", 180.0,
                               target_screen={"rect": (0, 0, 1920, 1080),
                                              "work_area": (0, 0, 1920, 1032)})
         assert win is None                        # 未抢到不建窗(直出)
         assert toplevel.call_count == 0
 
     def test_tc46_04_destroy_releases_mutex(self, monkeypatch):
+        """ISS-0120 适配:同 tc46_03——签名改 source/ts,互斥释放钉不动。"""
         import deskpilot.freeze_dialog as fd
         monkeypatch.setattr(fd, "acquire_singleton", lambda: True)
         release = Mock()
@@ -169,7 +172,7 @@ class TestFreezeDialogSingletonGuard:
         monkeypatch.setattr("tkinter.Canvas", Mock())
         monkeypatch.setattr("tkinter.Label", Mock())
         monkeypatch.setattr("tkinter.Button", Mock())
-        out = fd.build_window(Mock(), "dummy", 180.0,
+        out = fd.build_window(Mock(), "dummy", "t", 180.0,
                               target_screen={"rect": (0, 0, 1920, 1080),
                                              "work_area": (0, 0, 1920, 1032)})
         assert out is win                             # 抢到即建窗(直出)
