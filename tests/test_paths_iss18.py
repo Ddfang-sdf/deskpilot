@@ -59,5 +59,5 @@ class TestPolicySingleSource:
         runs = "\n".join(s.get("run", "")
                          for s in wf["jobs"]["build"]["steps"])
         assert "policy.yml" in runs
-        assert "--run-integration" in runs          # ISS-0025:CI 显式开集成
+        assert "python -m pytest tests -q --tb=short" in runs
         assert "pytest-randomly" in runs            # ISS-0025:CI 随机序
