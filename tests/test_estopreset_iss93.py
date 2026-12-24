@@ -385,7 +385,7 @@ class TestFullChainNoReqOnDisk:
     →复位;全程零文件中转。
     前提:真 EstopMonitor + FreezeNotifier(纯内存态,ISS-0120)+ DialogService
     真 Tk(本机 2026-09-22 实测 tkinter.Tk 可起,无需按 §3.2 降级 assembly);
-    真实 daemon 在线时 skip(单例互斥冲突,同 fg05 环境守卫)。
+    真实 daemon 在线不影响本用例;全程使用临时目录和独立内存状态。
     步骤:on_trigger_hotkey → 等窗至 SHOWN → invoke「立即解冻」按钮。
     预期:复位成功;临时目录自始至终零 estop-reset-*.req;
     审计 detail=「冻结提示弹窗」。
@@ -400,9 +400,6 @@ class TestFullChainNoReqOnDisk:
         from deskpilot.dialog_service import DialogService
         from deskpilot.i18n import tr
 
-        if os.environ.get("ISS93_FORCE_E2E") != "1" and \
-                real_daemon_online():
-            env_skip("真实 daemon 在线,单例互斥/共享面会冲突")
 
         shared = tmp_path / "shared"
         shared.mkdir()

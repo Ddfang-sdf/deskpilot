@@ -306,7 +306,7 @@ class TestRealDesktop:
                 time.sleep(0.1)
         return d
 
-    def test_icons09_real_desktop_inventory(self, policy, audit_log, tmp_path):
+    def test_icons09_real_desktop_inventory(self, policy, audit_log, tmp_path, visible_desktop):
         d = self._daemon(policy, audit_log, tmp_path)
         try:
             r = self._call(d.port, "list_desktop_icons", {})
@@ -355,17 +355,14 @@ class TestRealDesktop:
                 checked += 1
                 if checked >= 3:
                     break
-            if not checked:
-                # ISS-0062 步骤 A:守卫口径收敛 env_skip(纯重构)
-                from .envguard import env_skip
-                env_skip("当前桌面图标全被遮挡(清桌面后跑)")
+            assert checked, "visible_desktop 已保证可见图标，但图形抽样时没有可见项"
             # 栈叠同 rect 各成一条(若存在)
             rects = [tuple(i["cell_rect"]) for i in items]
             assert len(rects) == len(items)           # 数量守恒(未合并)
         finally:
             d.stop()
 
-    def test_icons10_real_region_filter(self, policy, audit_log, tmp_path):
+    def test_icons10_real_region_filter(self, policy, audit_log, tmp_path, visible_desktop):
         """TC-ICONS-10(行为面,ISS-0062 步骤 B):region 过滤 round-trip 自洽。
 
         环境不变量断言(取代原「左上角必中且非全量」布局假设):

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import subprocess
 import threading
 import time
@@ -144,7 +145,8 @@ def m_approval_cycle() -> tuple[dict, dict]:
     """
     def call():
         try:
-            _post("launch_app", {"app": "no-such-xyz-app.exe"}, timeout=120)
+            app = f"no-such-xyz-app-{os.getpid()}-{time.time_ns()}.exe"
+            _post("launch_app", {"app": app}, timeout=120)
         except Exception:
             pass
     t0 = time.monotonic()

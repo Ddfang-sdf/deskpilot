@@ -38,6 +38,32 @@ def notepad_mains(probe=None) -> list[dict]:
             and (w["rect"][3] - w["rect"][1]) > 100]
 
 
+def wait_for_notepad_ready(windows, timeout: float = 10.0) -> None:
+    """等待新记事本的编辑控件与前台状态同时就绪，失败不作为通过或跳过。"""
+    import time
+    from deskpilot.executor import DesktopProbe, Executor
+
+    if not windows:
+        pytest.fail("记事本主窗口未出现")
+    probe = DesktopProbe()
+    executor = Executor(None, ".")
+    hwnd = windows[0]["hwnd"]
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if probe.hwnd_alive(hwnd):
+            probe.activate(hwnd)
+            try:
+                elements = executor.get_ui_tree(hwnd)["elements"]
+                editable = any(node["control_type"] in {"EditControl", "DocumentControl"}
+                               for node in elements)
+                if editable and probe.is_foreground(hwnd):
+                    return
+            except Exception:
+                pass
+        time.sleep(0.1)
+    pytest.fail("记事本在 10 秒内未完成编辑控件加载和前台激活")
+
+
 def real_daemon_online(port: int = DEFAULT_DAEMON_PORT) -> bool:
     """真 daemon(127.0.0.1:port)是否在线。"""
     from deskpilot.httpd import probe_daemon
@@ -79,11 +105,18 @@ def dismiss_xaml_save_prompt(hwnds, timeout: float = 6.0) -> None:
 
     import uiautomation as uia
 
+    import pyautogui
+    from deskpilot.executor import DesktopProbe
+
     u32 = ctypes.windll.user32
+    probe = DesktopProbe()
     for h in hwnds:
+        probe.activate(h)
         u32.PostMessageW(h, 0x0010, 0, 0)              # WM_CLOSE
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     pending = set(hwnds)
+    fallback_pending = set(hwnds)
     while pending and time.monotonic() < deadline:
         for h in list(pending):
             if not u32.IsWindow(h):
@@ -112,6 +145,13 @@ def dismiss_xaml_save_prompt(hwnds, timeout: float = 6.0) -> None:
                         and btns[0].Name in ("保存", "Save")
                         and btns[1].Name in ("不保存", "Don't save")):
                     btns[1].GetInvokePattern().Invoke()   # 不保存
+                    fallback_pending.discard(h)
+                elif (h in fallback_pending
+                        and time.monotonic() - started >= 0.8):
+                    probe.activate(h)
+                    pyautogui.press("tab")
+                    pyautogui.press("enter")
+                    fallback_pending.discard(h)
             except Exception:
                 pass
-        time.sleep(0.6)
+        time.sleep(0.2)

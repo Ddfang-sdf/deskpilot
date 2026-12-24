@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from .envguard import env_skip
 
+import subprocess
 import sys
 
 import pytest
@@ -50,14 +51,27 @@ class TestResolveRegistry:
                             [appnames._from_running_process])
         assert appnames._resolve_exe("powerpnt.exe") == "C:\\Office\\POWERPNT.EXE"
 
-    def test_resolve02_start_menu_lnk(self):
+    def test_resolve02_start_menu_lnk(self, monkeypatch, tmp_path):
         """TC-RESOLVE-02:weixin.exe 经开始菜单快捷方式解析(系统真实数据)。"""
         if not hasattr(appnames, "_from_start_menu_lnk"):
             pytest.fail("源函数未实现(P1 红阶段预期)")
         path = appnames._from_start_menu_lnk("weixin.exe")
         if not path:
-            env_skip("本机无微信快捷方式")
-        assert "weixin.exe" in path.lower()
+            programs = tmp_path / "appdata" / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+            programs.mkdir(parents=True)
+            target = tmp_path / "weixin.exe"
+            target.write_bytes(b"synthetic")
+            link = programs / "REQ014 微信.lnk"
+            command = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('" + str(link) + "');$s.TargetPath='" + str(target) + "';$s.Save()"
+            subprocess.run(["powershell", "-NoProfile", "-Command", command], check=True, capture_output=True)
+            read_command = "(New-Object -ComObject WScript.Shell).CreateShortcut('" + str(link) + "').TargetPath"
+            readback = subprocess.run(["powershell", "-NoProfile", "-Command", read_command], check=True, capture_output=True, text=True).stdout.strip()
+            assert readback == str(target), f"快捷方式目标读回失败: {readback!r}"
+            monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+            if hasattr(appnames._start_menu_map, "_cache"):
+                del appnames._start_menu_map._cache
+            path = appnames._from_start_menu_lnk("weixin.exe")
+        assert path and "weixin.exe" in path.lower(), f"快捷方式解析失败: link={link.is_file()}, map={appnames._start_menu_map()}"
 
     def test_resolve03_uninstall_icon(self):
         """TC-RESOLVE-03:seeyou.exe 经 Uninstall DisplayIcon 解析。"""

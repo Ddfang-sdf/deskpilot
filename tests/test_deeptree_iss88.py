@@ -17,8 +17,6 @@ dt04b/dt06/dt08 红期即绿(边界钉:统一不过冲/兄弟歧义不变/800 �
 
 from __future__ import annotations
 
-from .envguard import env_skip
-
 import subprocess
 import time
 
@@ -195,10 +193,10 @@ class TestRealMspaint:
     """dt07:真画图形状钮(验收镜像;禁桩;真 UIA/真执行)。"""
 
     def test_dt07_real_mspaint_typed_path_hits_button(
-            self, policy, audit_log, tmp_path):
+            self, policy, audit_log, tmp_path, visible_desktop):
         """dt07(集成):真 mspaint 树上 depth≥9 的 ButtonControl 形状钮,
         类型路径点击命中 ButtonControl(非外壳 ListItem)。
-        环境守卫:mspaint 不可用/树上无深度≥9 具名 ButtonControl → skip。
+        前置与最多 10 秒的控件加载等待由测试保证；无目标或点击失败直接判红。
         红态(现状):类型路径 ELEMENT_NOT_FOUND(问题单 §1 实测形态)。"""
         from deskpilot.executor import DesktopProbe
         from deskpilot.estop import EstopMonitor
@@ -207,8 +205,8 @@ class TestRealMspaint:
         before = {w["hwnd"] for w in probe.find_windows(process="mspaint.exe")}
         try:
             proc = subprocess.Popen(["mspaint.exe"])
-        except OSError:
-            env_skip("mspaint.exe 不可用")
+        except OSError as error:
+            pytest.fail(f"mspaint.exe 不可用: {error}")
         hwnd = None
         try:
             for _ in range(60):
@@ -219,29 +217,38 @@ class TestRealMspaint:
                     break
                 time.sleep(0.25)
             if hwnd is None:
-                env_skip("mspaint 窗口未出现")
+                pytest.fail("mspaint 窗口未出现")
+            assert probe.activate(hwnd), "画图窗口无法前置"
             estop = EstopMonitor(policy.corner_hold_ms, time.monotonic,
                                  audit_log)
             ex = Executor(estop, str(tmp_path / "audit"), probe=probe)
-            tree = ex.get_ui_tree(hwnd)
-            targets = [n for n in tree["elements"]
-                       if n["control_type"] == "ButtonControl"
-                       and n["name"] and n["depth"] >= 9]
+            targets = []
+            deadline = time.monotonic() + 10
+            while not targets and time.monotonic() < deadline:
+                tree = ex.get_ui_tree(hwnd)
+                targets = [n for n in tree["elements"]
+                           if n["control_type"] == "ButtonControl"
+                           and n["name"] and n["depth"] >= 9
+                           and n.get("interactable")]
+                if not targets:
+                    time.sleep(0.2)
             if not targets:
-                env_skip("画图树上无深度≥9 具名 ButtonControl")
-            t0 = targets[0]
+                pytest.fail("画图树上无深度≥9 且可交互的具名 ButtonControl")
             from deskpilot.errors import WINDOW_OCCLUDED
-            try:
-                r = ex.execute({"tool": "click_element",
-                                "params": {"name": t0["name"],
-                                           "control_type": "ButtonControl"},
-                                "binding_hwnd": hwnd})
-            except ExecutorError as e:
-                # 环境守卫(CI 红实证):CI 桌面存在激活压不过的遮挡层时,
-                # 兜底像素点击被 WINDOW_OCCLUDED 拒绝=环境,非本单行为
-                if e.code == WINDOW_OCCLUDED:
-                    env_skip("落点被激活压不过的外来遮挡层覆盖")
-                raise
+            r = None
+            occluded = []
+            for target in targets:
+                try:
+                    r = ex.execute({"tool": "click_element",
+                                    "params": {"name": target["name"],
+                                               "control_type": "ButtonControl"},
+                                    "binding_hwnd": hwnd})
+                    break
+                except ExecutorError as error:
+                    if error.code != WINDOW_OCCLUDED:
+                        raise
+                    occluded.append(f"{target['name']}: {error.message}")
+            assert r is not None, f"所有深层按钮均被遮挡: {occluded}"
             assert r["status"] == "ok"                  # 响应直出
             assert r["element"]["control_type"] == "ButtonControl"  # 同目标
         finally:

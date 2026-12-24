@@ -25,7 +25,11 @@ class TestCatalogIntegrity:
         """i01:配置文件 i18n.yml 每键 en/zh-CN 双语文本全非空,且代码内
         tr() 调用的键全部已登记(防漏译)。
         REQ-008 适配登记:`mcp.*` 键受众=AI(D1 裁定英文唯一,zh-CN 位
-        不注册),豁免于双语完备性;界面文案键不受豁免影响。"""
+        不注册),豁免于双语完备性;界面文案键不受豁免影响。
+        REQ-013 适配登记:哨兵冻结卡 sentinel/card.py 入取词扫描面
+        (卡文案双语新键 sentinel.card.*);mcp.instructions 边界声明
+        修订(冻结锁死 DeskPilot 通道与解冻路径;DeskPilot 之外的直接
+        操作不在防御范围)——TC-R8 钉族五主题锚点与词数预算保持。"""
         from deskpilot import i18n
 
         catalog = i18n._load_catalog()
@@ -37,7 +41,8 @@ class TestCatalogIntegrity:
         keys = set(catalog)
         for mod in ("approval_dialog.py", "freeze_dialog.py",
                     "whitelist_window.py", "tray.py", "enforcement.py",
-                    "approval_ui.py"):
+                    "approval_ui.py",
+                    "sentinel/card.py"):      # REQ-013 适配:冻结卡取词键登记
             src = (ROOT / "deskpilot" / mod).read_text(encoding="utf-8")
             used = set(re.findall(r'tr\("([a-z0-9_.+]+)"', src))
             missing = used - keys

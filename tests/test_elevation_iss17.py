@@ -108,34 +108,34 @@ class TestOcclusion:
     """场景:落点被其他窗口遮挡 → 拒绝且明示遮挡;落点属目标或子窗口 → 放行。
     断言:ExecutorError.code 与 message(直出)。"""
 
-    def _executor(self, estop, tmp_path, clock, probe, point_hwnd, is_child):
+    def _executor(self, estop, tmp_path, clock, probe, monkeypatch, point_hwnd, is_child):
         import deskpilot.executor.core as core
         from deskpilot.executor import Executor
         monkey_user32 = MagicMock()
         monkey_user32.WindowFromPoint.return_value = point_hwnd
         monkey_user32.IsChild.return_value = is_child
-        core._occlusion_user32 = monkey_user32
+        monkeypatch.setattr(core, "_occlusion_user32", monkey_user32)
         return Executor(estop, str(tmp_path / "audit"), poll_interval=0.02,
                         clock=clock, probe=probe)
 
-    def test_occluded_point_denied(self, estop, tmp_path, clock, probe):
+    def test_occluded_point_denied(self, estop, tmp_path, clock, probe, monkeypatch):
         from .conftest import FIXTURE_HWND, FIXTURE_RECT
-        ex = self._executor(estop, tmp_path, clock, probe, 999999, False)
+        ex = self._executor(estop, tmp_path, clock, probe, monkeypatch, 999999, False)
         with pytest.raises(errors.ExecutorError) as ei:
             ex._check_occlusion(FIXTURE_HWND, FIXTURE_RECT[0] + 10,
                             FIXTURE_RECT[1] + 10)
         assert ei.value.code == errors.WINDOW_OCCLUDED
         assert "遮挡" in ei.value.message
 
-    def test_own_point_allowed(self, estop, tmp_path, clock, probe):
+    def test_own_point_allowed(self, estop, tmp_path, clock, probe, monkeypatch):
         from .conftest import FIXTURE_HWND, FIXTURE_RECT
-        ex = self._executor(estop, tmp_path, clock, probe, FIXTURE_HWND,
+        ex = self._executor(estop, tmp_path, clock, probe, monkeypatch, FIXTURE_HWND,
                             False)
         ex._check_occlusion(FIXTURE_HWND, FIXTURE_RECT[0] + 10,
                         FIXTURE_RECT[1] + 10)      # 不抛即放行
 
-    def test_child_point_allowed(self, estop, tmp_path, clock, probe):
+    def test_child_point_allowed(self, estop, tmp_path, clock, probe, monkeypatch):
         from .conftest import FIXTURE_HWND, FIXTURE_RECT
-        ex = self._executor(estop, tmp_path, clock, probe, 555, True)
+        ex = self._executor(estop, tmp_path, clock, probe, monkeypatch, 555, True)
         ex._check_occlusion(FIXTURE_HWND, FIXTURE_RECT[0] + 10,
                         FIXTURE_RECT[1] + 10)

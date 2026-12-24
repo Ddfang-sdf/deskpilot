@@ -112,6 +112,9 @@ class TestFuzzyRealOcr:
                 a = tc._call(d.port, "attach", {"hwnd": new[0]["hwnd"]})
                 assert a["ok"] is True, a.get("message")
                 token = a["data"]["token"]
+                activated = tc._call(d.port, "activate_window", {"token": token})
+                assert activated["ok"] is True, activated.get("message")
+                time.sleep(0.2)
                 # ctrl+end+\r\n:魔法串独占一行——恢复文档可能把历次串
                 # 拼成巨行,吞并 OCR 条目致相似度失效(实证)
                 k = tc._call(d.port, "key",

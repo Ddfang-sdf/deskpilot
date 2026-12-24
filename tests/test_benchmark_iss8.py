@@ -59,9 +59,8 @@ class TestSmokeIntegration:
         阈值复核:l0 500ms 已 ≫ 10× 线程内典型延迟,dialog 2000ms 即
         既有注释的路径级口径(批准①)——不放宽反加守卫:实测
         value=None = 触发前提不成立(审批窗 15s 未出现:基准经
-        launch_app(no-such-xyz-app.exe) 触发入白审批,该名一旦已入白
-        (本机残留实证 2026-09-23)则直达执行层报 WinError 2,无窗可测;
-        或审批通道不可用)——属环境/污染,非产品回归,env_skip 明示。
+        launch_app(每次唯一且未入白的不存在应用) 触发入白审批;
+        若审批通道仍不可用则须检查环境，不能解释为产品回归)。
         双闸门登记:None 场景不探测弹窗延迟(该行为由
         test_perf_iss8 TestDialogService 单元钉+实盘手工测试覆盖,
         见 ISS-0062 变更记录)。"""

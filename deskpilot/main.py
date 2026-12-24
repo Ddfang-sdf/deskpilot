@@ -114,16 +114,20 @@ def _find_policy_path() -> Path | None:
 
 
 def _hotkey_loop(estop: EstopMonitor, audit: AuditLogger,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep,
+                 reset_handler: Callable[[], None] | None = None) -> None:
     """注册全局热键的消息循环线程（急停 Ctrl+Shift+F12 / 复位 Ctrl+Shift+F11）。
 
     RegisterHotKey 全系统单持有者：注册失败按 1s 起步、倍增至 60s 上限的
     退避循环重试，逐次审计 + stderr 告警，禁止静默 return（ISS-0002）。
     sleep 可注入（测试接缝，详细设计 §11.6）。
+    REQ-013:reset_handler 非 None 时复位热键降级(哨兵在场=召唤哨兵卡,
+    合成热键伪造得了召唤,伪造不了解冻——解冻唯一通道=卡物理点击)。
     """
     import ctypes
     from ctypes import wintypes
     user32 = ctypes.windll.user32
+    reset = reset_handler or estop.on_reset_hotkey
     delay = 1
     failed_rounds = 0
     while True:
@@ -160,7 +164,7 @@ def _hotkey_loop(estop: EstopMonitor, audit: AuditLogger,
                 if msg.wParam == 1:
                     estop.on_trigger_hotkey()
                 elif msg.wParam == 2:
-                    estop.on_reset_hotkey()
+                    reset()
             except Exception as e:                          # noqa: BLE001
                 msg_failed_rounds += 1
                 if msg_failed_rounds == 1:
@@ -281,15 +285,57 @@ def _warm_caches_with_audit(audit=None) -> None:
 
 
 def _start_estop_listeners(estop: EstopMonitor, audit: AuditLogger,
-                           notifier: FreezeNotifier) -> None:
+                           notifier: FreezeNotifier,
+                           reset_handler: Callable[[], None] | None = None
+                           ) -> None:
     """启动急停监听线程（热键 + 甩角）。
 
     ISS-0120：启动写 frozen:false 清状态文件残留随状态文件通道整体
     废除——冻结标志纯内存态,启动即未冻结,零文件动作。
+    REQ-013:reset_handler 透传热键循环(哨兵在场=复位热键降级召唤卡)。
     """
-    threading.Thread(target=_hotkey_loop, args=(estop, audit), daemon=True).start()
+    threading.Thread(target=_hotkey_loop, args=(estop, audit),
+                     kwargs={"reset_handler": reset_handler},
+                     daemon=True).start()
     threading.Thread(target=_corner_loop, args=(estop, notifier),
                      kwargs={"audit": audit}, daemon=True).start()
+
+
+def _build_sentinel_client(estop: EstopMonitor, audit: AuditLogger):
+    """REQ-013 S3 装配缝(TC-A2 测试替身点):构建哨兵客户端。
+    推送复位→estop.dialog_reset;本地旗读缝→estop.frozen_local;
+    源码形态返回 None(降级 ISS-0120,详设 §5)。"""
+    from .sentinel.client import build_daemon_client
+    return build_daemon_client(audit=audit, on_unfreeze=estop.dialog_reset,
+                               local_frozen=estop.frozen_local)
+
+
+def _stage_sentinel(estop: EstopMonitor, notifier: FreezeNotifier,
+                    audit: AuditLogger, builder=None):
+    """REQ-013 哨兵装配:客户端构建+外旗缝+冻结翻转上报+旧冻结卡让位+
+    复位热键降级召唤。返回 (client|None, reset_handler|None);
+    哨兵缺席(降级)=(None, None),ISS-0120 现状零变化。"""
+    from .audit_events import EV_SENTINEL_RESET_DEFERRED
+    build = builder or _build_sentinel_client
+    client = build(estop, audit)
+    if client is None:
+        return None, None
+    estop.sentinel_frozen = client.frozen_effective      # 外旗缝(双路径闸)
+    estop.add_state_listener(                            # 冻结翻转上报
+        lambda frozen, source: client.report_freeze(source) if frozen else None)
+    notifier._spawn = lambda source, ts: None            # 旧卡让位哨兵卡
+    client.start()
+
+    def _reset_deferred() -> None:
+        """复位热键降级=召唤哨兵卡(卡常驻置顶+被埋自浮,召唤即提示;
+        合成热键伪造不了解冻——解冻唯一通道=卡物理点击)。"""
+        try:
+            audit.record_event(EV_SENTINEL_RESET_DEFERRED,
+                               "哨兵在场:复位热键仅召唤冻结卡")
+        except Exception:                               # noqa: BLE001
+            pass
+
+    return client, _reset_deferred
 
 
 def _build_ocr_engine(rapid):
@@ -575,8 +621,12 @@ def _stage_dialogs(policy, audit: AuditLogger) -> dict:
     notifier.on_reset = estop.dialog_reset
     notifier.is_frozen = estop.is_frozen
     install_last_will(audit, "daemon" if "--daemon" in sys.argv else "stdio")
+    # REQ-013:哨兵装配(在场→外旗缝/上报/旧卡让位/复位热键降级;
+    # 缺席→(None, None),ISS-0120 现状零变化)
+    sentinel, reset_handler = _stage_sentinel(estop, notifier, audit)
     return {"dialog_service": dialog_service, "audit_paths": audit_paths,
-            "shared_dir": _shared_dir, "notifier": notifier, "estop": estop}
+            "shared_dir": _shared_dir, "notifier": notifier, "estop": estop,
+            "sentinel": sentinel, "reset_handler": reset_handler}
 
 
 def _stage_runtime(policy, policy_path, estop, audit: AuditLogger,
@@ -663,7 +713,7 @@ class OwnershipRuntime:
     """
 
     def __init__(self, *, ctx, estop, notifier, audit, audit_paths, policy,
-                 whitelist_admin, shared_dir):
+                 whitelist_admin, shared_dir, reset_handler=None):
         self._ctx = ctx
         self._estop = estop
         self._notifier = notifier
@@ -672,6 +722,7 @@ class OwnershipRuntime:
         self._policy = policy
         self._whitelist_admin = whitelist_admin
         self._shared_dir = shared_dir
+        self._reset_handler = reset_handler         # REQ-013:复位热键降级
         self.supervisor = None
         self.httpd = None
         self.tray = None
@@ -696,7 +747,8 @@ class OwnershipRuntime:
             stderr_log=self._audit_paths.logs / "manager-window.log"))
         t.start()
         self.tray = t
-        _start_estop_listeners(self._estop, self._audit, self._notifier)
+        _start_estop_listeners(self._estop, self._audit, self._notifier,
+                               reset_handler=self._reset_handler)
 
     def cede_owner(self) -> None:
         """daemon 复出回迁(②):停 HTTP/托盘,注销热键——属主语义回 daemon。"""
@@ -748,7 +800,8 @@ def _stage_ownership(rt: OwnershipRuntime) -> int | None:
         if getattr(sys, "frozen", False):
             if ensure_autostart(str(Path(sys.executable).resolve())):
                 audit.record_event(EV_AUTOSTART_REGISTERED, "HKCU Run: DeskPilotDaemon")
-        _start_estop_listeners(rt._estop, audit, rt._notifier)
+        _start_estop_listeners(rt._estop, audit, rt._notifier,
+                               reset_handler=rt._reset_handler)
     elif probe_daemon(DEFAULT_HOST, DEFAULT_PORT):
         # stdio 瘦代理：冻结标志归属主(9420 持有人)所有——本进程注册热键
         # 只会抢占复位通道(RegisterHotKey 全系统单持有者,ISS-0002 根因修复)
@@ -845,6 +898,14 @@ def main() -> int:
     """
     # ISS-0093 §9.3:--reset CLI 复位通道已收口删除(AI 可 curl/调用自行
     # 解冻);解冻入口收敛为「弹窗点击+复位热键」两个人类独占通道。
+    # REQ-013:--sentinel/--freeze-card 子命令前置分发(哨兵/冻结卡形态
+    # 不加载策略不建 daemon 装配;冻结入口 run_deskpilot.py 同构分发)
+    if sys.argv[1:2] == ["--sentinel"]:
+        from .sentinel.sentinel import sentinel_main
+        return sentinel_main(sys.argv[2:])
+    if sys.argv[1:2] == ["--freeze-card"]:
+        from .sentinel.card import main as card_main
+        return card_main(sys.argv[2:])
     rc, bundle = _stage_load_policy()
     if rc is not None:
         return rc
@@ -886,7 +947,8 @@ def main() -> int:
     rt = OwnershipRuntime(ctx=ctx, estop=estop, notifier=notifier,
                           audit=audit, audit_paths=audit_paths,
                           policy=policy, whitelist_admin=whitelist_admin,
-                          shared_dir=_shared_dir)
+                          shared_dir=_shared_dir,
+                          reset_handler=dialogs["reset_handler"])
     rc = _stage_ownership(rt)
     if rc is not None:
         return rc

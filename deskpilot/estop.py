@@ -8,6 +8,11 @@
 ISS-0120：冻结标志纯内存态（本类 _frozen 为唯一权威），estop-state.json
 状态文件通道整体废除——文件=AI 可读写的旁路面;冻结期 MCP 工具面
 全等级一律拒绝（tools.call_tool 入口闸 + enforcement G0 双检查）。
+REQ-013：哨兵在场时本类增三道装配注入缝(全部缺省 None=ISS-0120 现状):
+- sentinel_frozen:哨兵外旗读缝——is_frozen()=本地旗∨哨兵有效旗
+  (哨兵不可达/问询未完按冻结,fail-closed);
+- frozen_local():本地旗读口(哨兵重启丢旗时客户端对齐补报用,不经外旗);
+- add_state_listener:状态翻转追加监听(冻结翻转实时上报哨兵)。
 """
 
 from __future__ import annotations
@@ -38,6 +43,14 @@ class EstopMonitor:
         self._frozen = False
         self._corner_since: float | None = None
         self._corner_inside: bool | None = None   # ISS-0049: None=首采未定基线
+        # REQ-013:哨兵外旗缝(装配注入 Callable[[],bool]|None);None=无哨兵
+        self.sentinel_frozen: Callable[[], bool] | None = None
+        self._state_listeners: list[Callable[[bool, str], None]] = []
+
+    def add_state_listener(self, fn: Callable[[bool, str], None]) -> None:
+        """REQ-013:状态翻转追加监听(frozen, source)——哨兵上报用;
+        与 on_state_change 并存,逐个独立容错。"""
+        self._state_listeners.append(fn)
 
     def add_freeze_listener(self, fn: Callable[[], None]) -> None:
         """REQ-001：注册冻结触发监听器(无参)——执行层按下键强抬等追加消费方。
@@ -45,7 +58,19 @@ class EstopMonitor:
         self._freeze_listeners.append(fn)
 
     def is_frozen(self) -> bool:
-        """冻结查询（强制层与执行层写路径双检查）。"""
+        """冻结查询（强制层与执行层写路径双检查）。
+        REQ-013:哨兵在场时=本地旗∨哨兵有效旗(不可达 fail-closed)。"""
+        if self._frozen:
+            return True
+        if self.sentinel_frozen is not None:
+            try:
+                return bool(self.sentinel_frozen())
+            except Exception:                       # noqa: BLE001
+                return True         # 外旗读异常=按冻结(fail-closed)
+        return False
+
+    def frozen_local(self) -> bool:
+        """REQ-013:本地旗读口(不含哨兵外旗)——哨兵客户端对齐补报用。"""
         return self._frozen
 
     def on_trigger_hotkey(self) -> None:
@@ -96,6 +121,11 @@ class EstopMonitor:
                 fn()
             except Exception:                   # noqa: BLE001
                 pass
+        for fn in self._state_listeners:     # REQ-013:哨兵上报(独立容错)
+            try:
+                fn(True, source)
+            except Exception:                   # noqa: BLE001
+                pass
 
     def _reset(self, source: str) -> None:
         if not self._frozen:
@@ -110,3 +140,8 @@ class EstopMonitor:
             self._audit.record_event(EV_ESTOP_RESET, source)
         if self._on_state_change is not None:
             self._on_state_change(False, source)
+        for fn in self._state_listeners:     # REQ-013:哨兵上报(独立容错)
+            try:
+                fn(False, source)
+            except Exception:                   # noqa: BLE001
+                pass

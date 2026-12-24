@@ -137,6 +137,7 @@ def _close_all_and_wait(hwnds, timeout: float = 8.0) -> bool:
       对同 PID 的可见 #32770 对话框发 WM_COMMAND IDNO 点「不保存」。
     """
     import ctypes
+    import ctypes.wintypes
     u32 = ctypes.windll.user32
     # ① Store 版:等自动保存(标题去 *)——最多 5s,等不到也照关
     for h in hwnds:

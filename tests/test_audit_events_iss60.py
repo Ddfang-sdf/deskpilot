@@ -11,6 +11,8 @@ TC-60-02 红(空壳);TC-60-03 红(词汇表未建)。
 词汇表口径:§0 表 41 种 + 表落档后 ISS-0094/0095 新增 5 种
 (心跳写失败/心跳写恢复/管理窗拉起/名称缓存暖机/白名单数据装配)
 =46 种(差额已在单据登记,非转录遗漏)。
+REQ-013 适配登记(2026-09-30):冻结哨兵新增 EV_SENTINEL_* 8 种,
+钉板计数 46→54(TC-60-02/03 钉板随之扩充;既有条目逐字未动)。
 """
 
 from __future__ import annotations
@@ -146,6 +148,17 @@ FREEZE: dict[str, str] = {
     "EV_BROWSER_INSTANCE_DEAD": "共管实例死亡",
     # REQ-005 实盘缺陷:httpd 500 兜底失败留痕(合法重指)
     "EV_DAEMON_INTERNAL_ERROR": "服务内部异常",
+    # REQ-013 适配登记(2026-09-30):冻结哨兵新增 8 种事件(核验失败/不可达/
+    # 缺失降级/推送复位/复位热键转哨兵卡/落旗/消息丢弃/卡拉起),
+    # 钉板计数 46→54,随单适配——既有 46 种值零改动(历史可比性保持)
+    "EV_SENTINEL_VERIFY_FAILED": "哨兵身份核验失败",
+    "EV_SENTINEL_UNREACHABLE": "哨兵不可达",
+    "EV_SENTINEL_DEGRADED": "哨兵缺失降级",
+    "EV_SENTINEL_PUSH_RESET": "哨兵推送复位",
+    "EV_SENTINEL_RESET_DEFERRED": "复位热键转哨兵卡",
+    "EV_SENTINEL_FLAG": "哨兵落旗",
+    "EV_SENTINEL_MSG_DISCARDED": "哨兵消息丢弃",
+    "EV_SENTINEL_CARD_SPAWN": "哨兵卡拉起",
 }
 
 
@@ -160,8 +173,8 @@ class TestVocabularyHealth:
     """TC-60-02(单元):词汇表自身可依赖。"""
 
     def test_tc60_02_vocabulary_complete_nonempty_unique(self):
-        """TC-60-02:常量数==钉板数(46)、全非空 str、值互异
-        (防两名同值致身份混淆)。断言:常量值直出。"""
+        """TC-60-02:常量数==钉板数(46;REQ-013 适配后 54)、全非空 str、
+        值互异(防两名同值致身份混淆)。断言:常量值直出。"""
         vocab = _vocab()
         assert len(vocab) == len(FREEZE), \
             f"常量数 {len(vocab)} != 钉板数 {len(FREEZE)}(直出)"

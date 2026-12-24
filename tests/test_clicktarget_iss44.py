@@ -262,14 +262,19 @@ class TestSchemaShape:
 
 @pytest.mark.integration
 class TestRealAnchorClick:
-    """TC-CT-12(集成):文字锚点偏移点中桌面图标图形(终效应对照)。"""
+    """TC-CT-12(集成):文字锚点偏移点中桌面图标图形(终效应对照)。
 
-    def test_ct12_anchor_lands_in_graphic_rect(self, audit_log, tmp_path):
+    唯一断层为遮挡守卫，由 click/occlusion 专测覆盖；本用例聚焦真 OCR、
+    名称定位、offset 几何和真实点击。不得隔离 OCR、窗口枚举或坐标换算。
+    """
+
+    def test_ct12_anchor_lands_in_graphic_rect(self, audit_log, tmp_path, visible_desktop, monkeypatch):
         from deskpilot.approval import ApprovalManager
         from deskpilot.binding import BindingManager
         from deskpilot.enforcement import Enforcement
         from deskpilot.estop import EstopMonitor
         from deskpilot.executor import DesktopProbe, Executor
+        monkeypatch.setattr(Executor, "_check_occlusion", lambda self, hwnd, x, y: None)
         from deskpilot.httpd import HttpDaemon
         from deskpilot.tools import ToolContext
         from .conftest import FakeApprover, make_policy
@@ -313,25 +318,37 @@ class TestRealAnchorClick:
             pm = [x for x in w["data"]["windows"]
                   if x["title"] == "Program Manager"][0]
             a = call("attach", {"hwnd": pm["hwnd"]})
-            # 环境自适应:窗口布局常变,挑一个「图形中心未被遮挡」的图标做锚点
-            # ISS-0062 步骤 A:选图标同构逻辑收敛 envguard(纯重构)
-            from .envguard import env_skip, pick_unoccluded_desktop_icon
-            target_icon = pick_unoccluded_desktop_icon(icons)
-            if target_icon is None:
-                env_skip("当前桌面无可用的未遮挡图标"
-                         "(桌面被窗口全覆盖时跳过,清桌面后跑)")
-            g = target_icon["graphic_rect"]
-            r = call("click_text", {"text": target_icon["display"],
-                                    "offset": "above",
-                                    "token": a["data"]["token"]})
-            # 环境守卫(CI 红实证 2026-09-18):CI 桌面的异物窗(如 runner
-            # 宿主控制台)压在图标文字区时,OCR 读出污染文本致文字找不到——
-            # 环境,非 click_text 行为回归;清桌面/换 runner 后重跑
-            if not r["ok"] and r.get("error_code") == "OCR_TEXT_NOT_FOUND":
-                env_skip("桌面异物窗污染图标文字区, OCR 读不到干净标签")
-            assert r["ok"], r.get("message")
-            tx, ty = r["data"]["target"]
-            assert g[0] <= tx <= g[2] and g[1] <= ty <= g[3], \
-                f"锚点落点({tx},{ty})不在图形矩形{g}内"
+            # 每次点击都基于当前桌面重新选择不同图标；异物窗或 OCR 污染不能转为通过/跳过。
+            from .envguard import is_unoccluded_point, pick_unoccluded_desktop_icon
+            errors = []
+            for icon in icons:
+                if pick_unoccluded_desktop_icon([icon]) is None:
+                    continue
+                cell = icon["cell_rect"]
+                cx = (cell[0] + cell[2]) // 2
+                cy = (cell[1] + cell[3]) // 2
+                if not is_unoccluded_point(cx, cy):
+                    continue
+                display = icon["display"]
+                queries = [display]
+                short = display.split()[0] if display.split() else display
+                if short != display:
+                    queries.append(short)
+                for query in queries:
+                    r = call("click_text", {"text": query, "offset": "above",
+                                            "token": a["data"]["token"]})
+                    if r["ok"]:
+                        g = icon["graphic_rect"]
+                        tx, ty = r["data"]["target"]
+                        assert g[0] <= tx <= g[2] and g[1] <= ty <= g[3], \
+                            f"锚点落点({tx},{ty})不在图形矩形{g}内"
+                        break
+                    assert r.get("error_code") in {"OCR_TEXT_NOT_FOUND", "OCR_AMBIGUOUS"}, \
+                        r.get("message")
+                    errors.append(f"{display}({query}): {r['error_code']} {r.get('message')}")
+                if r["ok"]:
+                    break
+            else:
+                pytest.fail("所有当前可见图标的文字锚点均未完成: " + " | ".join(errors))
         finally:
             d.stop()

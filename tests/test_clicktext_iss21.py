@@ -21,7 +21,7 @@ from deskpilot.executor.textclick import resolve_click
 
 from .test_uia_com_iss16 import _close_all_and_wait
 from .envguard import (dismiss_xaml_save_prompt, env_skip,
-                           notepad_mains)
+                           notepad_mains, wait_for_notepad_ready)
 
 RECT = (1000, 1000, 1800, 1600)          # 绑定窗 rect 800×600
 ITEMS = [{"text": "保存文档", "position": [100, 50, 160, 80]}]
@@ -96,10 +96,8 @@ class TestClickTextIntegration:
         time.sleep(3.0)
         new = [w for w in notepad_mains() if w["hwnd"] not in before]
         if not new:
-            # ISS-0062 步骤 C:记事本主窗口未出现 → 显式环境守卫
-            # (原 assert 裸红;ct07/ct08/fuzz04 共用本 helper)
             proc.terminate()
-            env_skip("可拉起的记事本窗口")
+        wait_for_notepad_ready(new)
         return proc, new
 
     def _make_daemon(self, policy, audit_log, tmp_path, ocr_factory=None):
@@ -216,6 +214,9 @@ class TestClickTextAssembly(TestClickTextIntegration):
                                {"hwnd": new[0]["hwnd"]})   # 按句柄(进程多窗)
                 assert a["ok"] is True, a.get("message")
                 token = a["data"]["token"]
+                activated = self._call(d.port, "activate_window", {"token": token})
+                assert activated["ok"] is True, activated.get("message")
+                time.sleep(0.2)
                 # 会话恢复会带回历史运行键入的内容(Store 记事本特性),
                 # 魔法串逐次唯一;type_text 双贴缺陷已由 ISS-0035 修复
                 # (读回轮询确认)——同串必须唯一,多命中(AMBIGUOUS)即红:

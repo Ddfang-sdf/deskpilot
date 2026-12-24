@@ -11,7 +11,7 @@ READBACK_UNAVAILABLE fail-closed)。
   TC-100-03/07 另加 UIA 替身节点)
 - 形态:TC-100-05/06/09(源码直读检索,无执行)
 - 集成:TC-100-08(@pytest.mark.integration,真 daemon 临时端口+真记事本,
-  环境守卫照 iss21 先例:真 daemon(9420) 在线或记事本拉不起即 skip)
+  编辑控件加载和前台激活由共享夹具等待,失败不跳过)
 
 入口(设计):Executor._type_text(剪贴板桥)/Executor._read_edit_value
 (三级通道序)/errors.py 常量/core.py·mcp_server.py 源码/POST /call type_text。
@@ -272,8 +272,8 @@ class TestNotepadReadbackIntegration:
 
     场景:真 Win11 记事本(无 ValuePattern) attach+type_text 纯 ASCII
     魔法串 → ok True 且 note=「读回校验一致」(TextPattern/选读通道实盘)。
-    前提:真 daemon(9420) 在线则 skip(不起临时服务打扰真服务,
-    同 fg05/TC-93-12 守卫);记事本拉不起亦 skip(环境缺,非产品红)。
+    前提:独立临时端口和新记事本；共享夹具等待编辑控件加载及前台激活。
+    窗口未出现或读回不可用均直接失败，不以环境跳过替代验收。
     断言:响应体 ok/data.note 直出。
     红态:现状 note=「读回校验不可用(目标无 UIA 值模式)」仍 ok:true
     ——红在读回通道未修真。
@@ -283,12 +283,15 @@ class TestNotepadReadbackIntegration:
         """ISS-0062 步骤 A:内联窗口枚举收敛 envguard.notepad_mains(纯重构)。"""
         import subprocess
 
-        from .envguard import notepad_mains
+        from .envguard import notepad_mains, wait_for_notepad_ready
 
         before = {w["hwnd"] for w in notepad_mains()}
         proc = subprocess.Popen(["notepad.exe"])
         time.sleep(3.0)
         new = [w for w in notepad_mains() if w["hwnd"] not in before]
+        if not new:
+            proc.terminate()
+        wait_for_notepad_ready(new)
         return proc, new
 
     def _make_daemon(self, policy, audit_log, tmp_path):
@@ -334,15 +337,9 @@ class TestNotepadReadbackIntegration:
 
     def test_tc100_08_notepad_readback_actually_happens(self, policy,
                                                         audit_log, tmp_path):
-        from .envguard import env_skip, real_daemon_online
         from .test_uia_com_iss16 import _close_all_and_wait
 
-        if real_daemon_online():
-            env_skip("真实 daemon 在线,不打扰真服务")
         proc, new = self._spawn_notepad()
-        if not new:
-            proc.terminate()
-            env_skip("记事本窗口未出现(无可用记事本环境)")
         try:
             d = self._make_daemon(policy, audit_log, tmp_path)
             try:
@@ -360,6 +357,11 @@ class TestNotepadReadbackIntegration:
             finally:
                 d.stop()
         finally:
-            proc.terminate()
+            from .envguard import dismiss_xaml_save_prompt
+            dismiss_xaml_save_prompt([w["hwnd"] for w in new])
             closed = _close_all_and_wait([w["hwnd"] for w in new])
+            if not closed and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+                closed = _close_all_and_wait([w["hwnd"] for w in new])
         assert closed is True, "测试残留记事本窗口(未保存关窗失败)"

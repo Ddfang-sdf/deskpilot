@@ -167,7 +167,7 @@ def _start_menu_map() -> dict:
         m = {}
         try:
             from comtypes.client import CreateObject
-            ws = CreateObject("WScript.Shell")
+            ws = CreateObject("WScript.Shell", dynamic=True)
             dirs = [Path(os.environ.get("ProgramData", r"C:\ProgramData"))
                     / r"Microsoft\Windows\Start Menu\Programs",
                     Path(os.environ.get("APPDATA", ""))

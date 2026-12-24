@@ -22,13 +22,36 @@ jobs:
           python-version: "3.13"
 
       - name: Install dependencies
-        run: pip install -e . pyinstaller
+        run: pip install -e .
+
+      - name: Test Rust candidate
+        working-directory: rust
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build --release
+
+      - name: Package and size-gate Rust candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force staging-rust | Out-Null
+          Copy-Item rust\target\release\deskpilot.exe, policy.yml staging-rust\
+          Compress-Archive staging-rust\* staging-rust.zip -Force
+          $limit = 5 * 1024 * 1024
+          $exeBytes = (Get-Item rust\target\release\deskpilot.exe).Length
+          $zipBytes = (Get-Item staging-rust.zip).Length
+          if ($exeBytes -gt $limit -or $zipBytes -gt $limit) { throw "Rust candidate exceeds 5 MiB: exe=$exeBytes zip=$zipBytes" }
+          Write-Output "Rust candidate: exe=$exeBytes zip=$zipBytes"
 
       # ISS-0025 E：随机序(暴露顺序依赖)+真机集成显式开关;
       # 基准脚本(实开窗口长跑)不属 CI 常规套件
       # -x 快停于首个失败;输出落盘供无条件上传产物(自诊断管线)
       - name: Run tests (random order + integration)
         shell: pwsh
+        env:
+          DESKPILOT_RUST_EXE: ${{ github.workspace }}\rust\target\release\deskpilot.exe
         run: |
           pip install pytest-randomly
           python -m pytest tests -q --tb=short --run-integration --ignore=tests/test_benchmark_iss8.py 2>&1 | Tee-Object -FilePath pytest-output.txt
@@ -41,9 +64,6 @@ jobs:
           name: pytest-output
           path: pytest-output.txt
 
-      - name: Build exe
-        run: pyinstaller deskpilot.spec --noconfirm --clean
-
       - name: Package zip + sha256 + release notes
         shell: pwsh
         run: |
@@ -52,7 +72,7 @@ jobs:
           if ($ver -notmatch '^v\d+\.') { $ver = 'v0.0.0-dryrun' }
           $zip = "deskpilot-$ver-windows-x64.zip"
           New-Item -ItemType Directory -Force staging | Out-Null
-          Copy-Item dist\deskpilot.exe, policy.yml staging\
+          Copy-Item rust\target\release\deskpilot.exe, policy.yml staging\
           Compress-Archive staging\* $zip -Force
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$hash  $zip" | Out-File "$zip.sha256" -Encoding ascii

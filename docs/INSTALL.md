@@ -229,12 +229,20 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -LocalZip D:\pkgs\deskpilot
 | `-Client` | `none`(默认)/`claude-code`/`claude-desktop`/`cursor`/`all` |
 | `-WithDaemon` | 装完启动 daemon 并验证 `/health` |
 | `-AutoStart` | 写开机自启（启动文件夹方式） |
+| `-WithSentinel` | REQ-013 冻结哨兵（**需管理员**，一次性 UAC）：注册 `DeskPilotSentinel` 计划任务（SYSTEM / 登录拉起 / 最高权限）+ 创建管理员独占哨兵审计目录（`%ProgramFiles%\DeskPilot\sentinel-audit`，ACL 收紧）。装后冻结标志由 SYSTEM 哨兵内存持有，daemon 重启不丢冻结，解冻唯一通道=物理点击高权限冻结卡 |
+| `-RemoveSentinel` | 仅摘除哨兵计划任务并清理哨兵审计目录（需管理员） |
+| `-Uninstall` | 完整卸载：停止本安装目录 daemon，清理客户端注册、自启和 Sentinel，摘除 exe/出厂策略；保留 local、审计和浏览器 profile |
 
-退出码：`0` 成功；`2` zip 获取失败；`3` 解压落位失败；`4` 客户端注册失败；`5` daemon 验证失败；`6` 自启写入失败。
+退出码：`0` 成功；`2` zip 获取失败；`3` 解压落位失败；`4` 客户端注册失败；`5` daemon 验证失败；`6` 自启写入失败；`7` 哨兵任务注册/摘除失败。
+
+> REQ-013 边界声明：冻结哨兵只锁死 DeskPilot 通道与解冻路径；AI 经 DeskPilot 之外的直接操作（shell/远控/驱动级）不在防御范围。**daemon 切勿以管理员权限运行**——高权限 daemon 会使冻结卡保护失效（卡面会打「保护已失效」警示）。未装哨兵时 daemon 保持 ISS-0120 语义（冻结为内存态，重启失冻结）。
 
 ## ⑩ 卸载
 
-1. 停 daemon：`Stop-Process -Name deskpilot -Force`；
-2. 摘注册：Claude Code 执行 `claude mcp remove deskpilot`；其余客户端删配置文件里的 `deskpilot` 条目；
-3. 删自启：删启动文件夹里的 `DeskPilot.lnk`（或 `schtasks /delete /tn DeskPilot /f`）；
-4. 删安装目录。
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall -InstallDir C:\tools\deskpilot
+```
+
+脚本停止并清理本安装目录的 daemon、客户端注册、自启和 Sentinel，摘除 exe 与出厂策略。`policy.local.yml`、审计日志和浏览器 profile 默认保留；确认不再需要后可由用户自行删除。若本机装过 Sentinel，卸载该任务需要管理员权限。
+
+升级失败时安装器自动恢复旧 exe、出厂策略和 local 文件；若升级前 daemon 在线，回滚后恢复旧 daemon。

@@ -238,6 +238,36 @@ def pin_zh_locale(monkeypatch):
 
 
 @pytest.fixture
+def visible_desktop(tmp_path):
+    import time
+    import pyautogui
+    from .envguard import is_unoccluded_point, pick_unoccluded_desktop_icon
+    from deskpilot.executor import Executor
+
+    def wait_for_usable_icon():
+        executor = Executor(None, str(tmp_path / "desktop-probe"))
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            items = executor.list_desktop_icons()["items"]
+            for icon in items:
+                if pick_unoccluded_desktop_icon([icon]) is None:
+                    continue
+                cell = icon["cell_rect"]
+                cx = (cell[0] + cell[2]) // 2
+                cy = (cell[1] + cell[3]) // 2
+                if is_unoccluded_point(cx, cy):
+                    return
+            time.sleep(0.1)
+        pytest.fail("Win+D 后 8 秒内没有图形区和文字区均未遮挡的桌面图标")
+
+    pyautogui.hotkey("win", "d")
+    wait_for_usable_icon()
+    yield
+    pyautogui.hotkey("win", "d")
+    time.sleep(0.3)
+
+
+@pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()
 

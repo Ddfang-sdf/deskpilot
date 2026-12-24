@@ -69,11 +69,16 @@ class DialogService:
 
     def _tk_loop(self) -> None:
         """Tk 宿主线程：持有一个隐藏 root，50ms 排空队列并派发工厂。"""
+        import gc
         import tkinter as tk
         self._tk_root = tk.Tk()
         self._tk_root.withdraw()
         self._tk_root.after(50, self._drain)
-        self._tk_root.mainloop()
+        try:
+            self._tk_root.mainloop()
+        finally:
+            self._tk_root = None
+            gc.collect()
 
     def _dispatch(self, item) -> None:
         kind, payload, t0 = item

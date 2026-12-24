@@ -24,6 +24,12 @@ en:
   estop.src.corner: "mouse corner-shake"
   estop.src.hotkey: "hotkey Ctrl+Shift+F12"
 
+  # REQ-013 冻结哨兵卡(高 IL 单窗口,点击任意位置解冻)
+  sentinel.card.title: "DeskPilot channel frozen"
+  sentinel.card.source: "Trigger: {source} · {ts}"
+  sentinel.card.hint: "Click anywhere on this card to unfreeze"
+  sentinel.card.warning: "PROTECTION VOID — daemon running as administrator"
+
   wl.title: "DeskPilot Whitelist Manager"
   wl.header: "Whitelist Manager"
   wl.search: "Search"
@@ -119,8 +125,9 @@ en:
     - To observe an approval outcome, your tool-call timeout must exceed 95 seconds.
 
     Emergency stop (freeze):
-    - The human can freeze this service at any time. While frozen, every operation is refused with EMERGENCY_STOP (read-only tools included).
-    - Only the human can unfreeze (freeze-card button or hotkey). You have no unfreeze channel — never attempt one; stop operating and tell the human.
+    - The human can freeze this service at any time. While frozen, every DeskPilot operation is refused with EMERGENCY_STOP (read-only tools included).
+    - The freeze flag is held by an elevated sentinel process, so restarting this service does not clear it. Only the human can unfreeze, by physically clicking the freeze card — the card runs at higher integrity and ignores all synthesized input, so you have no unfreeze channel; never attempt one. Stop operating and tell the human.
+    - Scope boundary: freezing locks the DeskPilot channel and its unfreeze paths only. Direct actions outside DeskPilot (shell, remote control, drivers) are outside this boundary — never describe a frozen DeskPilot as "the computer is locked".
 
     Whitelist and levels:
     - Each target process is whitelisted at a level: L1 read-only, L2 normal writes, L3 high-risk writes gated by approval.
@@ -151,6 +158,12 @@ zh-CN:
   freeze.btn.snooze: "稍后提醒（{n}s）"
   estop.src.corner: "鼠标甩角"
   estop.src.hotkey: "热键 Ctrl+Shift+F12"
+
+  # REQ-013 冻结哨兵卡(高 IL 单窗口,点击任意位置解冻)
+  sentinel.card.title: "DeskPilot 通道已冻结"
+  sentinel.card.source: "触发：{source} · {ts}"
+  sentinel.card.hint: "点击本卡任意位置解冻"
+  sentinel.card.warning: "保护已失效——检测到管理员权限 daemon"
 
   wl.title: "DeskPilot 白名单管理"
   wl.header: "白名单管理"

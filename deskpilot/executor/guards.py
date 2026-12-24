@@ -98,6 +98,7 @@ def _check_occlusion(ex, hwnd: int, x: int, y: int) -> None:
     if u32 is None:
         import ctypes
         u32 = ctypes.windll.user32
+    import ctypes
     from ctypes import wintypes
     pt_hwnd = u32.WindowFromPoint(wintypes.POINT(x, y))
     if pt_hwnd != hwnd and not u32.IsChild(hwnd, pt_hwnd):
@@ -119,9 +120,19 @@ def _check_occlusion(ex, hwnd: int, x: int, y: int) -> None:
         who = proc or "未知进程"
         if title:
             who = f"{who}({title})"
+        class_name = ""
+        try:
+            buf = ctypes.create_unicode_buffer(256)
+            u32.GetClassNameW(pt_hwnd, buf, 256)
+            if isinstance(buf.value, str):
+                class_name = buf.value
+        except Exception:
+            pass
+        diagnostic = f"hwnd={pt_hwnd}, class={class_name!r}"
         raise ExecutorError(
             WINDOW_OCCLUDED,
-            f"落点被 {who} 遮挡,请先前置目标窗口或请人类处理遮挡程序")
+            f"落点被 {who} 遮挡,请先前置目标窗口或请人类处理遮挡程序"
+            f"；诊断: {diagnostic}")
 
 
 def _resolve_window(ex, window) -> int:

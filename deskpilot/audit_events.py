@@ -9,6 +9,7 @@
 
 清单口径:§0 表 41 种 + 表落档后 ISS-0094/0095 新增 5 种 = 46 种
 (差额已在问题单登记;值逐字转录,TC-60-03 逐字看守)。
+REQ-013 适配(2026-09-30):冻结哨兵新增 8 种(EV_SENTINEL_*),54 种。
 """
 
 # ---- 服务与策略(main/policy) ----
@@ -81,3 +82,13 @@ EV_BROWSER_INSTANCE_DEAD = "共管实例死亡"
 
 # ---- daemon 兜底(httpd;REQ-005 实盘缺陷:500 兜底失败留痕) ----
 EV_DAEMON_INTERNAL_ERROR = "服务内部异常"
+
+# ---- REQ-013 冻结哨兵(sentinel/card/client;钉板计数 46→54 随单适配) ----
+EV_SENTINEL_VERIFY_FAILED = "哨兵身份核验失败"
+EV_SENTINEL_UNREACHABLE = "哨兵不可达"
+EV_SENTINEL_DEGRADED = "哨兵缺失降级"
+EV_SENTINEL_PUSH_RESET = "哨兵推送复位"
+EV_SENTINEL_RESET_DEFERRED = "复位热键转哨兵卡"
+EV_SENTINEL_FLAG = "哨兵落旗"
+EV_SENTINEL_MSG_DISCARDED = "哨兵消息丢弃"
+EV_SENTINEL_CARD_SPAWN = "哨兵卡拉起"

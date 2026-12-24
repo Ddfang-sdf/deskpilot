@@ -8,6 +8,10 @@ hiddenimports += collect_submodules('comtypes.gen')
 hiddenimports += collect_submodules('rapidocr_onnxruntime')
 # REQ-005 M5 CDP 通道:websocket-client(导入名 websocket)
 hiddenimports += collect_submodules('websocket')
+# REQ-013 冻结哨兵:命名管道/管道 ACL/令牌完整性级/WTS 代拉(pywin32;
+# 依赖登记见 pyproject.toml,哨兵/卡/客户端三模块运行期惰性 import)
+hiddenimports += ['win32file', 'win32pipe', 'win32security', 'win32process',
+                  'win32ts', 'win32con', 'pywintypes']
 
 # uiautomation 运行期从 <pkg>/bin 以 add_dll_directory 加载
 # UIAutomationClient_VC140_*.dll（数据文件，须显式收集，否则 onefile 下 UIA 失效）；

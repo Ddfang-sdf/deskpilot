@@ -8,7 +8,7 @@
 入口（设计定义公开入口）：
 - .github/workflows/release.yml（文件本身）
 - scripts/render_release_notes.py: render_notes(template_path, version, sha256, changes)
-- scripts/install.ps1 -LocalZip/-InstallDir/-Client/-WithDaemon/-AutoStart
+- scripts/install.ps1 -LocalZip/-InstallDir/-Client/-WithDaemon/-AutoStart/-Uninstall
 """
 
 from __future__ import annotations
@@ -62,13 +62,14 @@ class TestWorkflow:
         assert "pull_request" in on
 
     def test_build_steps_pinned(self):
-        """构建与本地同规格:Python 3.13 + 同一 deskpilot.spec(方案约束)。"""
+        """构建与本地同规格:Python 3.13 测试环境 + Rust Release 原生交付件。"""
         data = self._data()
         steps = data["jobs"]["build"]["steps"]
         runs = "\n".join(s.get("run", "") for s in steps)
         assert "3.13" in json.dumps(steps)
-        assert "pyinstaller deskpilot.spec" in runs
-        assert "pip install -e . pyinstaller" in runs
+        assert "pip install -e ." in runs
+        assert "cargo build --release" in runs
+        assert r"rust\target\release\deskpilot.exe" in runs
 
     def test_package_triplet(self):
         """打包三件套:exe + policy.yml 进 zip,另产 SHA256(方案 B)。"""

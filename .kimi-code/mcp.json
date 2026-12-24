@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "deskpilot": {
-      "command": "C:/code/workspace/deskpilot/.venv/Scripts/python.exe",
-      "args": ["-m", "deskpilot"],
-      "cwd": "C:/code/workspace/deskpilot",
+      "command": "C:/tools/deskpilot/deskpilot.exe",
+      "cwd": "C:/tools/deskpilot",
+      "startupTimeoutMs": 60000,
       "toolTimeoutMs": 120000
     }
   }

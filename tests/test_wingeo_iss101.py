@@ -254,9 +254,6 @@ class TestSetWindowRectIntegration:
         from .envguard import env_skip, real_daemon_online
         from .test_uia_com_iss16 import _close_all_and_wait
 
-        if os.environ.get("ISS101_FORCE_E2E") != "1" and \
-                real_daemon_online():
-            env_skip("真实 daemon 在线,不打扰真服务")
         proc, new = self._spawn_notepad()
         if not new:
             proc.terminate()

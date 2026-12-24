@@ -137,20 +137,15 @@ class TestDegenerateRectRealNotepad:
 
     def _spawn_notepad(self):
         import subprocess
-        from deskpilot.executor import DesktopProbe
+        from .envguard import notepad_mains, wait_for_notepad_ready
 
-        def mains():
-            return [w for w in DesktopProbe().find_windows(
-                process="notepad.exe", include_hidden=True)
-                if w.get("title")
-                and (w["rect"][2] - w["rect"][0]) > 100
-                and (w["rect"][3] - w["rect"][1]) > 100]
-
-        before = {w["hwnd"] for w in mains()}
+        before = {w["hwnd"] for w in notepad_mains()}
         proc = subprocess.Popen(["notepad.exe"])
         time.sleep(3.0)
-        new = [w for w in mains() if w["hwnd"] not in before]
-        assert new, "记事本窗口未出现"
+        new = [w for w in notepad_mains() if w["hwnd"] not in before]
+        if not new:
+            proc.terminate()
+        wait_for_notepad_ready(new)
         return proc, new
 
     def _make_daemon(self, policy, audit_log, tmp_path):
@@ -280,7 +275,7 @@ class TestDegenerateRectRealNotepad:
         assert closed is True, "测试残留记事本窗口(未保存关窗失败)"
 
     def test_cg04_normal_element_still_clickable(self, policy, audit_log,
-                                                 tmp_path):
+                                                 tmp_path, visible_desktop):
         """TC-CG-04(防过修对照):同窗正常 rect 元素仍能成功点击。
 
         修复前后皆绿(本用例不红)——守护 P3 的守卫/校验链不把正常
@@ -339,20 +334,9 @@ class TestDegenerateRectRealNotepad:
                         clicked = r2
                         break
                     seen_codes.append(r2.get("error_code", ""))
-                # 环境守卫(CI 红实证 2026-09-18):CI 桌面存在激活压不过的
-                # 遮挡层——候选或遮挡(WINDOW_OCCLUDED)或名异(NOT_FOUND/
-                # AMBIGUOUS,CI 字体/布局差异),无一成功=环境不可验,skip;
-                # 出现过修类拒绝码(RECT_DEGENERATE 等)照样红
-                if clicked is None and seen_codes and all(
-                        c in (WINDOW_OCCLUDED, ELEMENT_NOT_FOUND,
-                              "ELEMENT_AMBIGUOUS") for c in seen_codes) \
-                        and WINDOW_OCCLUDED in seen_codes:
-                    import pytest as _pt
-                    _pt.skip(f"环境守卫:CI 桌面遮挡层不可验"
-                             f"(候选响应码={seen_codes})")
                 assert clicked is not None, (
                     f"正常元素全部被拒 → 疑似过修(ISS-0091 整改①③"
-                    f"把正常路径打死):最后响应={last}")
+                    f"把正常路径打死):候选响应码={seen_codes},最后响应={last}")
                 assert clicked["ok"] is True               # 响应体直出
                 assert clicked["data"]["status"] == "ok"   # 数据段直出
             finally:

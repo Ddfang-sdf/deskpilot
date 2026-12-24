@@ -5,9 +5,8 @@
 `cv-contour` 零权重,真机主链无需任何权重文件——此前「TC-INT-02 须真权重」
 的阻塞面随 D-12 消解(侦察方案 v0.5)。
 
-环境守卫:TC-INT-02/03 需要一个 **UIA 全盲** 的真实窗口。优先取西柚加速器
-(seeyou.exe)或企业微信(wxwork.exe)的可见窗口;都没有则 pytest.skip
-(集成用例的环境依赖,与 CT-12 同规)。
+TC-INT-02/03 使用 tests/fixtures/blind-window 构建的独立 Win32 全盲合成窗口。
+该目标有真实自绘内容、无 UIA 子控件，并在用例结束时按测试进程树回收。
 
 断言出处:响应体逐键 / 落盘 PNG 像素直读 / 调用计时;均为被调链路直接产出。
 用例来源:测试设计 v0.5 §2 TC-INT-01/02/03、TC-GOV-03b;详设 §5.1/§5.3。
@@ -18,13 +17,46 @@ from __future__ import annotations
 from .envguard import env_skip
 
 import json
+import os
+import shutil
+import subprocess
 import time
 import urllib.request
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from deskpilot.models import TOOL_BUDGET_OVERRIDES
+
+
+@pytest.fixture(autouse=True)
+def synthetic_blind_window(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    fixture = root / "tests" / "fixtures" / "blind-window"
+    target = root / "audit" / "req014-rust" / "test-apps-target"
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
+    subprocess.run(["cargo", "build", "--release", "--manifest-path", str(fixture / "Cargo.toml")], check=True, capture_output=True, env=env, timeout=120)
+    apps = root / "audit" / "req014-rust" / "test-apps"
+    apps.mkdir(parents=True, exist_ok=True)
+    exe = apps / "wxwork.exe"
+    shutil.copy2(target / "release" / "blind-window.exe", exe)
+    process = subprocess.Popen([str(exe)])
+    try:
+        from deskpilot.executor import DesktopProbe
+        probe = DesktopProbe()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            windows = [w for w in probe.find_windows(process="wxwork.exe")
+                       if w.get("title") == "REQ014 全盲合成窗口" and w.get("visible")]
+            if windows:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("全盲合成窗口在 10 秒内未可见")
+        yield
+    finally:
+        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=10)
 
 
 @pytest.mark.integration
@@ -82,11 +114,13 @@ class TestIntReq03:
         return [w for w in r["data"]["windows"] if w["visible"]]
 
     def _blind_window(self, d):
-        """找一个 UIA 全盲的可见窗口(西柚/企微);没有则跳过。"""
+        """读取唯一全盲合成窗口，并验证元素树仅窗口自身/少量壳节点。"""
         for proc in ("seeyou.exe", "wxwork.exe"):
             wins = self._find(d, proc)
             # 全盲判据:元素树仅窗口自身 ± 壳节点(≤4 条)
             for w in wins:
+                if w.get("title") != "REQ014 全盲合成窗口":
+                    continue
                 tree = self._call(d, "get_ui_tree",
                                   {"window": w["hwnd"]})["data"]["elements"]
                 if len(tree) <= 4:
@@ -167,9 +201,9 @@ class TestIntReq03:
         且目标窗口零点击副作用(分支②在 _element_root 之前返回)。"""
         d = self._server(tmp_path, audit_log)
         try:
-            # 误用防护须 L2 白名单窗口:直指企微(seeyou 未入白,闸二会先拦,
-            # 测不到诊断分支)
-            wins = self._find(d, "wxwork.exe")
+            # 误用防护须 L2 白名单窗口:合成 wxwork.exe 满足同一进程级裁决链
+            wins = [w for w in self._find(d, "wxwork.exe")
+                    if w.get("title") == "REQ014 全盲合成窗口"]
             if not wins:
                 env_skip("企微未开(误用防护须 L2 白名单盲窗)")
             w = wins[0]

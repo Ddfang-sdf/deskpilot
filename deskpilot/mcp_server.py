@@ -492,6 +492,24 @@ def build_server(ctx, backend: str = "local", daemon_url: str = ""):
     return server
 
 
+def _install_cancel_code_fix() -> None:
+    from mcp.shared.session import RequestResponder
+    from mcp.types import ErrorData
+
+    async def cancel(self) -> None:
+        if not self._entered:
+            raise RuntimeError("RequestResponder must be used as a context manager")
+        if not self._cancel_scope:
+            raise RuntimeError("No active cancel scope")
+        self._cancel_scope.cancel()
+        self._completed = True
+        await self._session._send_response(
+            request_id=self.request_id,
+            response=ErrorData(code=-32800, message="Request cancelled", data=None))
+
+    RequestResponder.cancel = cancel
+
+
 def serve(ctx, backend: str = "auto", daemon_url: str = "") -> None:
     """MCP stdio 服务循环：阻塞至 stdio 关闭。
 
@@ -511,6 +529,7 @@ def serve(ctx, backend: str = "auto", daemon_url: str = "") -> None:
             daemon_url = f"http://{host}:{port}"
         backend = "http" if probe_daemon(host, port) else "local"
 
+    _install_cancel_code_fix()
     server = build_server(ctx, backend=backend, daemon_url=daemon_url)
 
     async def _run() -> None:
