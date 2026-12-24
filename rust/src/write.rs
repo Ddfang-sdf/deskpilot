@@ -437,10 +437,27 @@ pub fn call(
     let no_shot = matches!(tool, "mouse_down" | "mouse_up");
     let rect = (!launch)
         .then(|| crate::binding::WindowProbe::rect_of(&native::RealWindowProbe, binding.hwnd));
+    let evidence_rect = match (tool, rect) {
+        ("click_element", Some(window)) => {
+            uia::click_element_rect(app, params, binding.hwnd, cancelled)
+                .ok()
+                .map(|target| {
+                    const MARGIN: i32 = 64;
+                    Some([
+                        window[0].max(target[0] - MARGIN),
+                        window[1].max(target[1] - MARGIN),
+                        window[2].min(target[2] + MARGIN),
+                        window[3].min(target[3] + MARGIN),
+                    ])
+                })
+                .unwrap_or(Some(window))
+        }
+        _ => rect,
+    };
     let before = if no_shot {
         String::new()
     } else {
-        match crate::screenshot::evidence(rect, &app.policy.audit_dir, tool, "before") {
+        match crate::screenshot::evidence(evidence_rect, &app.policy.audit_dir, tool, "before") {
             Ok(path) => path,
             Err(os_error) => {
                 return deny(
@@ -492,7 +509,7 @@ pub fn call(
     let after = if no_shot {
         String::new()
     } else {
-        match crate::screenshot::evidence(rect, &app.policy.audit_dir, tool, "after") {
+        match crate::screenshot::evidence(evidence_rect, &app.policy.audit_dir, tool, "after") {
             Ok(path) => path,
             Err(os_error) => {
                 let result = error(

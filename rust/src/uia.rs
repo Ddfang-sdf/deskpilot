@@ -565,12 +565,12 @@ fn store_element(
     }
 }
 
-pub fn click_element_data(
+fn resolve_click_element(
     app: &crate::app::AppState,
     params: &Value,
     hwnd: isize,
     cancelled: &CancellationToken,
-) -> Result<Value, Value> {
+) -> Result<Entry<IUIAutomationElement>, Value> {
     let name = optional_text(params, "name")?;
     let automation_id = optional_text(params, "automation_id")?;
     let control_type = optional_text(params, "control_type")?;
@@ -645,6 +645,27 @@ pub fn click_element_data(
         }
         element
     };
+    Ok(element)
+}
+
+pub fn click_element_rect(
+    app: &crate::app::AppState,
+    params: &Value,
+    hwnd: isize,
+    cancelled: &CancellationToken,
+) -> Result<[i32; 4], Value> {
+    Ok(resolve_click_element(app, params, hwnd, cancelled)?
+        .summary
+        .rect)
+}
+
+pub fn click_element_data(
+    app: &crate::app::AppState,
+    params: &Value,
+    hwnd: isize,
+    cancelled: &CancellationToken,
+) -> Result<Value, Value> {
+    let element = resolve_click_element(app, params, hwnd, cancelled)?;
     if !element.summary.interactable {
         return Err(tool_result(
             false,

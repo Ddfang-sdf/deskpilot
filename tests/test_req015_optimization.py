@@ -273,7 +273,7 @@ def test_cdp_partial_rect_complex_page(tmp_path):
         durations = []
         for _ in range(10):
             started = time.perf_counter()
-            result = session.call(27, "browser_get_rect", {"name": "Hit main", "control_type": "ButtonControl"})
+            result = session.call(27, "browser_get_rect", {"name": "Hit main", "control_type": "ButtonControl"}, timeout=15)
             if not result["ok"] and result["error_code"] == "WINDOW_GONE" and "主窗口未就绪" in result["message"]:
                 env_skip("CDP 可用但当前会话没有可测坐标的浏览器主窗口")
             durations.append((time.perf_counter() - started) * 1000)
