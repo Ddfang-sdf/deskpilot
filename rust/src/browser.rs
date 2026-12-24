@@ -296,7 +296,7 @@ pub fn ensure_instance(app: &AppState) -> Result<BrowserInstance, Value> {
         *app.browser_instance
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(instance.clone());
-        return resolve_hwnd(instance);
+        return Ok(instance);
     }
     let binary = binary()?;
     let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
@@ -353,10 +353,6 @@ pub fn ensure_instance(app: &AppState) -> Result<BrowserInstance, Value> {
     *app.browser_instance
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = Some(instance.clone());
-    if let Err(error) = resolve_hwnd(instance) {
-        app.shutdown();
-        return Err(error);
-    }
     let instance = app
         .browser_instance
         .lock()
@@ -1045,7 +1041,7 @@ pub fn get_rect(app: &AppState, params: &Value, cancelled: &CancellationToken) -
                 hwnd as isize,
             )
         } else {
-            let instance = ensure_instance(app)?;
+            let instance = resolve_hwnd(ensure_instance(app)?)?;
             let mut client = client(app, &instance, cancelled)?;
             let (bounds, observation_scope) = element_box(&mut client, name, control_type, index)?;
             let dpr = client

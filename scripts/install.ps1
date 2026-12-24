@@ -201,7 +201,8 @@ Write-Host "[install] zip: $zip"
 # ---------- 2. 解压落位（幂等：覆盖） ----------
 try {
   $stage = Join-Path $env:TEMP ("deskpilot-install-" + [guid]::NewGuid().ToString("N"))
-  Expand-Archive $zip $stage -Force
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $stage)
   $exe = Get-ChildItem $stage -Recurse -Filter deskpilot.exe | Select-Object -First 1
   $pol = Get-ChildItem $stage -Recurse -Filter policy.yml | Select-Object -First 1
   if (-not $exe -or -not $pol) { Fail 3 "zip 内缺 deskpilot.exe 或 policy.yml" }

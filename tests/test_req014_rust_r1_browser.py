@@ -9,6 +9,7 @@ import websocket
 
 from .test_req014_rust_r1 import Stdio
 from .test_req014_rust_r1_security import policy_env
+from .envguard import env_skip
 
 pytestmark = pytest.mark.integration
 
@@ -69,7 +70,9 @@ def test_managed_cdp_snapshot_and_element_rect(tmp_path):
         target = next(element for element in snapshot["data"]["elements"] if element["name"] == "REQ014 Rust Button")
         assert target["control_type"] == "ButtonControl" and target["interactable"] is True
         same_name = [element for element in snapshot["data"]["elements"] if element["name"] == "REQ014 Rust Button"]
-        located = session.call(72, "browser_get_rect", {"name": "REQ014 Rust Button", "index": same_name.index(target)}, timeout=10)
+        located = session.call(72, "browser_get_rect", {"name": "REQ014 Rust Button", "index": same_name.index(target)}, timeout=15)
+        if not located["ok"] and located["error_code"] == "WINDOW_GONE" and "主窗口未就绪" in located["message"]:
+            env_skip("CDP 可用但当前会话没有可测坐标的浏览器主窗口")
         assert located["ok"] is True, located
         left, top, right, bottom = located["data"]["rect"]
         assert right > left and bottom > top

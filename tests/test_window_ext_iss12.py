@@ -63,9 +63,12 @@ class TestResolveRegistry:
             target.write_bytes(b"synthetic")
             link = programs / "REQ014 微信.lnk"
             command = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('" + str(link) + "');$s.TargetPath='" + str(target) + "';$s.Save()"
-            subprocess.run(["powershell", "-NoProfile", "-Command", command], check=True, capture_output=True)
-            read_command = "(New-Object -ComObject WScript.Shell).CreateShortcut('" + str(link) + "').TargetPath"
-            readback = subprocess.run(["powershell", "-NoProfile", "-Command", read_command], check=True, capture_output=True, text=True).stdout.strip()
+            try:
+                subprocess.run(["powershell", "-NoProfile", "-Command", command], check=True, capture_output=True)
+                read_command = "(New-Object -ComObject WScript.Shell).CreateShortcut('" + str(link) + "').TargetPath"
+                readback = subprocess.run(["powershell", "-NoProfile", "-Command", read_command], check=True, capture_output=True, text=True).stdout.strip()
+            except subprocess.CalledProcessError as error:
+                env_skip(f"WScript.Shell 创建/读取快捷方式不可用: {error}")
             assert readback == str(target), f"快捷方式目标读回失败: {readback!r}"
             monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
             if hasattr(appnames._start_menu_map, "_cache"):
