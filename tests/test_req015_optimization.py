@@ -48,12 +48,15 @@ def large_app(tmp_path):
     return subprocess.Popen([str(exe)], creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def attach(session, title):
+def attach(session, title, session_id=None):
     for _ in range(50):
         found = session.call(10, "find_window", {"title": title})
         if found["data"]["windows"]:
             window = found["data"]["windows"][0]
-            attached = session.call(11, "attach", {"hwnd": window["hwnd"]})
+            arguments = {"hwnd": window["hwnd"]}
+            if session_id is not None:
+                arguments["_aaw_session_id"] = session_id
+            attached = session.call(11, "attach", arguments)
             assert attached["ok"] is True, attached
             return window, attached["data"]["token"]
         time.sleep(0.1)

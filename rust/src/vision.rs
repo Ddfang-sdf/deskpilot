@@ -192,7 +192,7 @@ pub fn detect_contours(image: &Image) -> Vec<([i32; 4], f64)> {
 
 pub fn clickable_map(app: &AppState, params: &Value, cancelled: &CancellationToken) -> Value {
     let detect = params.get("detect") == Some(&Value::Bool(true));
-    let tree = crate::uia::get_ui_tree(params, cancelled);
+    let tree = crate::uia::get_ui_tree(params, cancelled, &app.bindings);
     if !tree["ok"].as_bool().unwrap_or(false) {
         return tree;
     }

@@ -9,9 +9,10 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, KEYBDINPUT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
+    INPUT, INPUT_0, INPUT_MOUSE, KEYBDINPUT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -107,13 +108,13 @@ pub fn prepare_point(hwnd: isize, x: i32, y: i32) -> Result<(), Value> {
 
 pub const INPUT_MARKER: usize = 0x44501506;
 
-fn send_mouse_flags(flags: MOUSE_EVENT_FLAGS) -> Result<(), Value> {
+fn send_mouse_input(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS) -> Result<(), Value> {
     let input = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
-                dx: 0,
-                dy: 0,
+                dx,
+                dy,
                 mouseData: 0,
                 dwFlags: flags,
                 time: 0,
@@ -126,6 +127,29 @@ fn send_mouse_flags(flags: MOUSE_EVENT_FLAGS) -> Result<(), Value> {
         Ok(())
     } else {
         Err(error("INTERNAL_ERROR", "SendInput 鼠标事件发送失败"))
+    }
+}
+
+fn send_mouse_flags(flags: MOUSE_EVENT_FLAGS) -> Result<(), Value> {
+    send_mouse_input(0, 0, flags)
+}
+
+pub fn move_point(x: i32, y: i32) -> Result<(), Value> {
+    unsafe {
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if width <= 1 || height <= 1 {
+            return Err(error("INTERNAL_ERROR", "虚拟桌面尺寸非法"));
+        }
+        let dx = ((x - left) as i64 * 65_535 / (width - 1) as i64) as i32;
+        let dy = ((y - top) as i64 * 65_535 / (height - 1) as i64) as i32;
+        send_mouse_input(
+            dx,
+            dy,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        )
     }
 }
 

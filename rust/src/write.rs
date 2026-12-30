@@ -20,9 +20,15 @@ fn deny(
     started: Instant,
     result: Value,
 ) -> Value {
-    let _ = app
-        .audit
-        .record(tool, params, level, &result, started, token);
+    let _ = app.audit.record_session(
+        tool,
+        params,
+        level,
+        &result,
+        started,
+        token,
+        params.get("_aaw_session_id").and_then(Value::as_str),
+    );
     result
 }
 
@@ -30,7 +36,9 @@ fn validate(tool: &str, params: &Value, app: &AppState) -> Result<(), Value> {
     let object = params
         .as_object()
         .ok_or_else(|| error("INVALID_PARAMS", "参数必须为映射"))?;
-    if tool != "launch_app" && !object.get("token").is_some_and(Value::is_string) {
+    if !matches!(tool, "launch_app" | "browser_click" | "browser_type")
+        && !object.get("token").is_some_and(Value::is_string)
+    {
         return Err(error("INVALID_PARAMS", "参数 token 必须为字符串"));
     }
     if tool == "launch_app" && !object.get("app").is_some_and(Value::is_string) {
@@ -77,8 +85,12 @@ fn terminal_level(app: &AppState, binding: &BindingRecord) -> &'static str {
     }
 }
 
-fn launch_binding(params: &Value) -> BindingRecord {
-    let app = params["app"].as_str().unwrap();
+fn launch_binding(tool: &str, params: &Value) -> BindingRecord {
+    let app = if matches!(tool, "browser_click" | "browser_type") {
+        "msedge.exe"
+    } else {
+        params["app"].as_str().unwrap()
+    };
     let process = app.rsplit(['\\', '/']).next().unwrap_or(app).to_lowercase();
     BindingRecord {
         token: String::new(),
@@ -88,6 +100,10 @@ fn launch_binding(params: &Value) -> BindingRecord {
         bound_at: 0.0,
         last_active_at: 0.0,
         window_title: app.to_string(),
+        session_id: params
+            .get("_aaw_session_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     }
 }
 
@@ -195,13 +211,13 @@ pub fn call(
     if let Err(result) = validate(tool, params, app) {
         return deny(app, tool, params, "L2", "", started, result);
     }
-    let launch = tool == "launch_app";
+    let launch = matches!(tool, "launch_app" | "browser_click" | "browser_type");
     let token = params.get("token").and_then(Value::as_str).unwrap_or("");
     if let Err(result) = guard_repeat_and_progress(app, tool, params) {
         return deny(app, tool, params, "L2", token, started, result);
     }
     let binding = if launch {
-        launch_binding(params)
+        launch_binding(tool, params)
     } else {
         let Some(binding) = app.bindings.validate(Some(token)) else {
             return deny(
@@ -225,7 +241,11 @@ pub fn call(
     } else {
         terminal_level(app, &binding)
     };
-    if app.cap_of(&binding.process_name).is_none() && app.is_revoked(&binding.process_name) {
+    if app
+        .cap_of(&binding.process_name, binding.session_id.as_deref())
+        .is_none()
+        && app.is_revoked(&binding.process_name)
+    {
         return deny(
             app,
             tool,
@@ -356,20 +376,21 @@ pub fn call(
         }
     }
     let terminal_cap = (level == "L3").then(|| "L3".to_string());
-    if app.cap_of(&binding.process_name).or(terminal_cap).is_none() {
+    let base_cap = (level != "L3")
+        .then(|| app.cap_of(&binding.process_name, binding.session_id.as_deref()))
+        .flatten();
+    if base_cap.is_none() && level != "L3" {
         if let Err(result) = app.human_approval(
             &binding.process_name,
             &binding.window_title,
             level,
+            binding.session_id.as_deref(),
             cancelled,
         ) {
             return deny(app, tool, params, level, token, started, result);
         }
     }
-    if let Some(cap) = app
-        .cap_of(&binding.process_name)
-        .or_else(|| (level == "L3").then(|| "L3".to_string()))
-    {
+    if let Some(cap) = base_cap.or(terminal_cap) {
         let rank = |value: &str| {
             ["L0", "L1", "L2", "L3"]
                 .iter()
@@ -434,7 +455,10 @@ pub fn call(
             error("CANCELLED", "Request cancelled"),
         );
     }
-    let no_shot = matches!(tool, "mouse_down" | "mouse_up");
+    let no_shot = matches!(
+        tool,
+        "mouse_down" | "mouse_up" | "browser_click" | "browser_type"
+    );
     let rect = (!launch)
         .then(|| crate::binding::WindowProbe::rect_of(&native::RealWindowProbe, binding.hwnd));
     let evidence_rect = match (tool, rect) {
@@ -478,7 +502,15 @@ pub fn call(
     let executing = tool_result(true, "", "执行中", Value::Null);
     if app
         .audit
-        .record(tool, params, level, &executing, started, token)
+        .record_session(
+            tool,
+            params,
+            level,
+            &executing,
+            started,
+            token,
+            binding.session_id.as_deref(),
+        )
         .is_err()
     {
         return error("AUDIT_FAILURE", "审计写盘失败，操作未执行");
@@ -486,6 +518,11 @@ pub fn call(
     let action = match tool {
         "click_element" => uia::click_element_data(app, params, binding.hwnd, cancelled),
         "type_element" => uia::type_element_data(app, params, binding.hwnd, cancelled),
+        "browser_click" => crate::browser::click(app, params, cancelled),
+        "browser_type" => crate::browser::type_text(app, params, cancelled),
+        "scroll" if app.host_approval.is_some() && params.get("name").is_some() => {
+            uia::scroll_element_data(app, params, binding.hwnd, cancelled)
+        }
         _ => {
             crate::operations::execute(app, tool, params, (!launch).then_some(&binding), cancelled)
         }
@@ -493,17 +530,33 @@ pub fn call(
     let mut data = match action {
         Ok(data) => data,
         Err(result) => {
-            let _ = app
-                .audit
-                .record_with_evidence(tool, params, level, &result, started, token, &before, "");
+            let _ = app.audit.record_with_evidence(
+                tool,
+                params,
+                level,
+                &result,
+                started,
+                token,
+                &before,
+                "",
+                binding.session_id.as_deref(),
+            );
             return result;
         }
     };
     if app.estop.is_frozen() {
         let result = crate::estop::EstopMonitor::rejected();
-        let _ = app
-            .audit
-            .record_with_evidence(tool, params, level, &result, started, token, &before, "");
+        let _ = app.audit.record_with_evidence(
+            tool,
+            params,
+            level,
+            &result,
+            started,
+            token,
+            &before,
+            "",
+            binding.session_id.as_deref(),
+        );
         return result;
     }
     let after = if no_shot {
@@ -517,7 +570,15 @@ pub fn call(
                     format!("写后证据截图失败，动作已执行: {os_error}"),
                 );
                 let _ = app.audit.record_with_evidence(
-                    tool, params, level, &result, started, token, &before, "",
+                    tool,
+                    params,
+                    level,
+                    &result,
+                    started,
+                    token,
+                    &before,
+                    "",
+                    binding.session_id.as_deref(),
                 );
                 return result;
             }
@@ -546,6 +607,7 @@ pub fn call(
             token,
             result["data"]["before_shot"].as_str().unwrap(),
             result["data"]["after_shot"].as_str().unwrap(),
+            binding.session_id.as_deref(),
         )
         .is_err()
     {

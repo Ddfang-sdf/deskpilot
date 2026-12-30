@@ -14,25 +14,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetMessageW, MSG, WM_HOTKEY};
 
 pub fn start(app: &Arc<AppState>) {
-    crate::sentinel_platform::start_client(app);
     crate::input::start_safety(app);
     crate::janitor::start(app);
-    let weak = Arc::downgrade(&app.estop);
-    app.estop
-        .add_state_listener(Arc::new(move |frozen, source| {
-            let Some(estop) = weak.upgrade() else { return };
-            if frozen {
-                crate::freeze_ui::show(source, estop);
-            } else {
-                crate::freeze_ui::dismiss();
-            }
-        }));
-    let hotkey_app = app.clone();
-    thread::spawn(move || hotkey_loop(hotkey_app));
-    let corner_app = app.clone();
-    thread::spawn(move || corner_loop(corner_app));
+    if app.host_approval.is_none() {
+        crate::sentinel_platform::start_client(app);
+        let weak = Arc::downgrade(&app.estop);
+        app.estop
+            .add_state_listener(Arc::new(move |frozen, source| {
+                let Some(estop) = weak.upgrade() else { return };
+                if frozen {
+                    crate::freeze_ui::show(source, estop);
+                } else {
+                    crate::freeze_ui::dismiss();
+                }
+            }));
+        let hotkey_app = app.clone();
+        thread::spawn(move || hotkey_loop(hotkey_app));
+        let corner_app = app.clone();
+        thread::spawn(move || corner_loop(corner_app));
+    }
     let hook_app = app.clone();
-    thread::spawn(move || input_hook_loop(hook_app));
+    if app.host_approval.is_none() {
+        thread::spawn(move || input_hook_loop(hook_app));
+    }
 }
 
 fn hotkey_loop(app: Arc<AppState>) {
@@ -158,5 +162,74 @@ fn input_hook_loop(app: Arc<crate::app::AppState>) {
     }
     if let Ok(hook) = mouse {
         let _ = unsafe { UnhookWindowsHookEx(hook) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_input_gate_iss125_integrated_mode_skips_hooks() {
+        let production = include_str!("monitor.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let start = production.split("pub fn start").nth(1).unwrap();
+        let hook_start = start.split("let hook_app = app.clone();").nth(1).unwrap();
+        assert!(
+            hook_start
+                .trim_start()
+                .starts_with("if app.host_approval.is_none() {"),
+            "input_hook_loop 启动点缺少 AAW 宿主模式守卫"
+        );
+        assert!(hook_start.contains("thread::spawn(move || input_hook_loop(hook_app));"));
+    }
+
+    #[test]
+    fn freeze_gate_dp005_integrated_mode_skips_all_producers() {
+        let production = include_str!("monitor.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let start = production.split("pub fn start").nth(1).unwrap();
+        let before_hooks = start.split("let hook_app = app.clone();").next().unwrap();
+        let (shared, standalone) = before_hooks
+            .split_once("if app.host_approval.is_none() {")
+            .expect("AAW 模式仍启动独立冻结生产源");
+
+        assert!(shared.contains("crate::input::start_safety(app);"));
+        assert!(shared.contains("crate::janitor::start(app);"));
+        assert!(standalone.contains("crate::sentinel_platform::start_client(app);"));
+        assert!(standalone.contains("add_state_listener"));
+        assert!(standalone.contains("hotkey_loop"));
+        assert!(standalone.contains("corner_loop"));
+        assert!(!standalone.contains("crate::input::start_safety(app);"));
+        assert!(!standalone.contains("crate::janitor::start(app);"));
+    }
+
+    #[test]
+    fn user_input_gate_iss125_standalone_hook_filters_injected_input() {
+        let estop = Arc::new(crate::estop::EstopMonitor::new(1000, None));
+        let _ = HOOK_ESTOP.set(estop.clone());
+        let mut info = MSLLHOOKSTRUCT::default();
+
+        info.flags = 0;
+        unsafe { mouse_hook(0, WPARAM(0), LPARAM(&mut info as *mut _ as isize)) };
+        assert!(estop.is_user_paused());
+
+        estop.resume_user_input();
+        info.flags = 0x01;
+        unsafe { mouse_hook(0, WPARAM(0), LPARAM(&mut info as *mut _ as isize)) };
+        assert!(!estop.is_user_paused());
+    }
+
+    #[test]
+    fn user_input_gate_iss125_explicit_pause_gate_remains() {
+        let write = include_str!("write.rs");
+        let protocol = include_str!("protocol.rs");
+        assert!(write.contains("app.estop.is_user_paused()"));
+        assert!(protocol.contains("app.estop.pause_user_input()"));
+        assert!(protocol.contains("app.estop.resume_user_input()"));
     }
 }

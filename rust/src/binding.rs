@@ -11,6 +11,7 @@ pub struct BindingRecord {
     pub bound_at: f64,
     pub last_active_at: f64,
     pub window_title: String,
+    pub session_id: Option<String>,
 }
 
 pub trait WindowProbe: Send + Sync {
@@ -46,6 +47,7 @@ impl BindingManager {
         process_name: &str,
         window_rect: [i32; 4],
         window_title: Option<&str>,
+        session_id: Option<&str>,
     ) -> Result<BindingRecord, String> {
         let now = (self.clock)();
         let record = BindingRecord {
@@ -56,6 +58,7 @@ impl BindingManager {
             bound_at: now,
             last_active_at: now,
             window_title: window_title.unwrap_or("").to_string(),
+            session_id: session_id.map(str::to_string),
         };
         self.records
             .lock()
@@ -219,7 +222,7 @@ mod tests {
     fn create_and_validate() {
         let (bindings, _, _) = rig();
         let record = bindings
-            .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+            .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
             .unwrap();
         assert_eq!(record.token.len(), 32);
         assert_eq!(record.hwnd, 1001);
@@ -241,6 +244,7 @@ mod tests {
                 "notepad.exe",
                 [100, 100, 800, 600],
                 Some("无标题 - 记事本"),
+                None,
             )
             .unwrap();
         assert_eq!(record.window_title, "无标题 - 记事本");
@@ -251,7 +255,7 @@ mod tests {
         let (bindings, _, _) = rig();
         assert_eq!(
             bindings
-                .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+                .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
                 .unwrap()
                 .window_title,
             ""
@@ -262,7 +266,7 @@ mod tests {
     fn forged_token_rejected() {
         let (bindings, _, _) = rig();
         bindings
-            .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+            .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
             .unwrap();
         assert!(bindings.validate(Some("forged-token-0000")).is_none());
     }
@@ -277,7 +281,7 @@ mod tests {
     fn detach_invalidates() {
         let (bindings, _, _) = rig();
         let record = bindings
-            .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+            .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
             .unwrap();
         assert!(bindings.detach(&record.token));
         assert!(bindings.validate(Some(&record.token)).is_none());
@@ -288,7 +292,7 @@ mod tests {
     fn activity_refresh() {
         let (bindings, _, clock) = rig();
         let record = bindings
-            .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+            .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
             .unwrap();
         clock.advance(500.0);
         let first = bindings
@@ -307,7 +311,7 @@ mod tests {
     fn timeout_invalidates() {
         let (bindings, _, clock) = rig();
         let record = bindings
-            .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+            .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
             .unwrap();
         clock.advance(601.0);
         assert!(bindings.validate(Some(&record.token)).is_none());
@@ -318,7 +322,7 @@ mod tests {
     fn window_closed_invalidates() {
         let (bindings, probe, _) = rig();
         let record = bindings
-            .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+            .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
             .unwrap();
         probe.alive.lock().unwrap().insert(1001, false);
         assert!(bindings.validate(Some(&record.token)).is_none());
@@ -328,7 +332,7 @@ mod tests {
     fn hwnd_reuse_process_changed() {
         let (bindings, probe, _) = rig();
         let record = bindings
-            .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+            .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
             .unwrap();
         probe
             .processes
@@ -343,10 +347,10 @@ mod tests {
     fn reap_removes_dead_and_expired() {
         let (bindings, probe, _) = rig();
         let dead = bindings
-            .create(1001, "notepad.exe", [100, 100, 800, 600], None)
+            .create(1001, "notepad.exe", [100, 100, 800, 600], None, None)
             .unwrap();
         let live = bindings
-            .create(1002, "notepad.exe", [0, 0, 10, 10], None)
+            .create(1002, "notepad.exe", [0, 0, 10, 10], None, None)
             .unwrap();
         probe.alive.lock().unwrap().insert(1001, false);
         assert_eq!(bindings.reap(), 1);

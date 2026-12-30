@@ -172,12 +172,16 @@ fn source_for(display: &str, directories: &[PathBuf]) -> Value {
     Value::Null
 }
 
-pub fn call(params: &Value, cancelled: &CancellationToken) -> Value {
+pub fn call(
+    params: &Value,
+    cancelled: &CancellationToken,
+    bindings: &crate::binding::BindingManager,
+) -> Value {
     let hwnd = match locate() {
         Ok(hwnd) => hwnd,
         Err(error) => return error,
     };
-    let tree = crate::uia::get_ui_tree(&json!({"window": hwnd}), cancelled);
+    let tree = crate::uia::get_ui_tree(&json!({"window": hwnd}), cancelled, bindings);
     if !tree["ok"].as_bool().unwrap_or(false) {
         return tree;
     }

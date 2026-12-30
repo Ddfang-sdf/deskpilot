@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 EXE = Path(os.environ.get("DESKPILOT_RUST_EXE", ROOT / "rust" / "target" / "debug" / "deskpilot.exe"))
 GOLDEN = json.loads((ROOT / "audit" / "req014-rust" / "golden" / "mcp-public-contract.json").read_text(encoding="utf-8"))
-IMPLEMENTED = ["screenshot", "ocr", "find_window", "get_ui_tree", "get_clickable_map", "list_desktop_icons", "template_match", "get_cursor", "get_clipboard", "browser_snapshot", "browser_get_rect", "wait_for_window", "wait_for_element", "move", "scroll", "attach", "detach", "request_remove_from_whitelist", "launch_app", "activate_window", "set_window_rect", "click_element", "type_element", "click", "click_text", "type_text", "key", "set_clipboard", "drag", "mouse_down", "mouse_up", "hold"]
+IMPLEMENTED = ["screenshot", "ocr", "find_window", "get_ui_tree", "get_clickable_map", "list_desktop_icons", "template_match", "get_cursor", "get_clipboard", "browser_snapshot", "browser_get_rect", "browser_click", "browser_type", "wait_for_window", "wait_for_element", "move", "scroll", "attach", "detach", "request_remove_from_whitelist", "launch_app", "activate_window", "set_window_rect", "click_element", "type_element", "click", "click_text", "type_text", "key", "set_clipboard", "drag", "mouse_down", "mouse_up", "hold"]
 
 pytestmark = pytest.mark.integration
 
@@ -147,6 +147,251 @@ def test_wait_timeout_and_standard_inflight_cancellation(stdio):
     cancelled = stdio.response(3, timeout=2)
     assert time.monotonic() - started < 2
     assert cancelled["error"]["code"] == -32800
+
+
+def test_tc126_a01_blackbox_cancel_before_register_never_calls_business(tmp_path):
+    session = Stdio(env={"DESKPILOT_AUDIT_DIR": str(tmp_path / "audit")})
+    try:
+        session.initialize()
+        session.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 41}})
+        session.send({"jsonrpc": "2.0", "id": 41, "method": "tools/call", "params": {
+            "name": "wait_for_window", "arguments": {"target": "DP_126_NEVER", "timeout": 0.05},
+        }})
+        response = session.response(41, timeout=2)
+        audit = "\n".join(path.read_text(encoding="utf-8") for path in (tmp_path / "audit" / "logs").glob("*.jsonl"))
+        assert response.get("error", {}).get("code") == -32800, response
+        assert '"tool": "wait_for_window"' not in audit and '"tool":"wait_for_window"' not in audit
+    finally:
+        if session.process.poll() is None:
+            session.process.kill()
+            session.process.wait(timeout=3)
+
+
+def test_tc126_a03_cancel_notification_is_silent_and_controls_stay_available(stdio):
+    stdio.initialize()
+    stdio.send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+    assert stdio.response(2)["result"]["tools"]
+    stdio.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 77}})
+    with pytest.raises(queue.Empty):
+        stdio.lines.get(timeout=0.15)
+    stdio.send({"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {}})
+    assert stdio.response(3)["result"] == {}
+
+
+def test_tc126_i02_cancel_stages_are_audited_without_request_secrets(tmp_path):
+    session = Stdio(env={"DESKPILOT_AUDIT_DIR": str(tmp_path / "audit")})
+    try:
+        session.initialize()
+        session.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "secret-request-id"}})
+        session.send({"jsonrpc": "2.0", "id": "secret-request-id", "method": "tools/call", "params": {
+            "name": "wait_for_window", "arguments": {"target": "DP_126_NEVER", "timeout": 0.05},
+        }})
+        early = session.response("secret-request-id", timeout=2)
+        session.send({"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {
+            "name": "wait_for_window", "arguments": {"target": "DP_126_NEVER", "timeout": 5},
+        }})
+        time.sleep(0.05)
+        session.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 42}})
+        session.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 42}})
+        active = session.response(42, timeout=2)
+        audit = "\n".join(path.read_text(encoding="utf-8") for path in (tmp_path / "audit" / "logs").glob("*.jsonl"))
+        records = [json.loads(line) for line in audit.splitlines() if line]
+        events = [record for record in records if record.get("event") == "请求取消"]
+        assert early.get("error", {}).get("code") == -32800, early
+        assert active.get("error", {}).get("code") == -32800, active
+        assert any(record.get("detail") == "before_register" for record in events), events
+        assert any(record.get("detail") == "active" for record in events), events
+        assert "secret-request-id" not in audit
+    finally:
+        if session.process.poll() is None:
+            session.process.kill()
+            session.process.wait(timeout=3)
+
+
+AAW_TEST_ENV = {
+    "DESKPILOT_AAW_APPROVAL_URL": "http://127.0.0.1:1/approval",
+    "DESKPILOT_AAW_APPROVAL_TOKEN": "fixture",
+}
+
+
+class PaintRig:
+    def __init__(self, tmp_path):
+        self.session = Stdio(env={"DESKPILOT_AUDIT_DIR": str(tmp_path / "audit"), **AAW_TEST_ENV})
+        self.session.initialize()
+        self.pid = None
+
+    def hwnds(self):
+        result = self.session.call(90, "find_window", {"process": "mspaint.exe"})
+        return {item["hwnd"] for item in result["data"]["windows"]}
+
+    def launch(self):
+        before = self.hwnds()
+        launched = self.session.call(91, "launch_app", {"app": "mspaint.exe"}, timeout=10)
+        assert launched["ok"] is True, launched
+        self.pid = launched["data"]["pid"]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            current = self.hwnds() - before
+            if current:
+                return current.pop()
+            time.sleep(0.05)
+        raise AssertionError("新画图窗口未出现")
+
+    def attach(self, hwnd):
+        attached = self.session.call(92, "attach", {"hwnd": hwnd})
+        assert attached["ok"] is True, attached
+        return attached["data"]["token"]
+
+    def close(self):
+        if self.pid:
+            subprocess.run(["taskkill", "/PID", str(self.pid), "/T", "/F"], capture_output=True)
+        if self.session.process.poll() is None:
+            self.session.process.kill()
+            self.session.process.wait(timeout=3)
+
+
+def set_window_title(hwnd, title):
+    assert ctypes.windll.user32.SetWindowTextW(ctypes.c_void_p(hwnd), title)
+
+
+def test_tc129_b01_numeric_hwnd_reads_ui_tree(tmp_path):
+    rig = PaintRig(tmp_path)
+    try:
+        hwnd = rig.launch()
+        result = rig.session.call(1, "get_ui_tree", {"window": hwnd})
+        assert result["ok"] is True and result["data"]["hwnd"] == hwnd
+        assert result["data"]["elements"]
+    finally:
+        rig.close()
+
+
+def test_tc129_b02_string_hwnd_reads_ui_tree(tmp_path):
+    rig = PaintRig(tmp_path)
+    try:
+        hwnd = rig.launch()
+        result = rig.session.call(1, "get_ui_tree", {"window": str(hwnd)})
+        assert result["ok"] is True and result["data"]["hwnd"] == hwnd
+    finally:
+        rig.close()
+
+
+def test_tc129_b03_attach_token_reads_ui_tree(tmp_path):
+    rig = PaintRig(tmp_path)
+    try:
+        hwnd = rig.launch()
+        token = rig.attach(hwnd)
+        result = rig.session.call(1, "get_ui_tree", {"window": token})
+        assert result["ok"] is True and result["data"]["hwnd"] == hwnd
+    finally:
+        rig.close()
+
+
+def test_tc129_b04_unique_title_reads_ui_tree(tmp_path):
+    rig = PaintRig(tmp_path)
+    try:
+        hwnd = rig.launch()
+        set_window_title(hwnd, "DP_129_UNIQUE_7F50EA - 画图")
+        result = rig.session.call(1, "get_ui_tree", {"window": "DP_129_UNIQUE_7F50EA"})
+        assert result["ok"] is True and result["data"]["hwnd"] == hwnd
+    finally:
+        rig.close()
+
+
+def test_tc129_b05_ambiguous_title_is_rejected(tmp_path):
+    rig = PaintRig(tmp_path)
+    second = PaintRig(tmp_path)
+    try:
+        first_hwnd = rig.launch()
+        second_hwnd = second.launch()
+        set_window_title(first_hwnd, "DP_129_AMBIGUOUS_7F50EA - 画图")
+        set_window_title(second_hwnd, "DP_129_AMBIGUOUS_7F50EA - 画图")
+        result = rig.session.call(1, "get_ui_tree", {"window": "DP_129_AMBIGUOUS_7F50EA"})
+        assert result["error_code"] == "AMBIGUOUS_TARGET", result
+        assert len(result["data"]["candidates"]) >= 2
+    finally:
+        second.close()
+        rig.close()
+
+
+def test_tc129_b06_invalid_window_and_cancel_priority(tmp_path):
+    rig = PaintRig(tmp_path)
+    try:
+        for index, window in enumerate(["", None, {"bad": True}], start=1):
+            result = rig.session.call(index, "get_ui_tree", {"window": window})
+            assert result["error_code"] == "INVALID_PARAMS", (window, result)
+        rig.session.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 10}})
+        rig.session.send({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {
+            "name": "get_ui_tree", "arguments": {"window": "画图"},
+        }})
+        response = rig.session.response(10, timeout=2)
+        assert response["error"]["code"] == -32800
+    finally:
+        rig.close()
+
+
+def test_tc129_b07_dead_hwnd_and_clickable_map_token(tmp_path):
+    rig = PaintRig(tmp_path)
+    try:
+        hwnd = rig.launch()
+        token = rig.attach(hwnd)
+        mapped = rig.session.call(1, "get_clickable_map", {"window": token})
+        assert mapped["ok"] is True and mapped["data"]["entries"]
+        subprocess.run(["taskkill", "/PID", str(rig.pid), "/T", "/F"], capture_output=True)
+        rig.pid = None
+        gone = rig.session.call(2, "get_ui_tree", {"window": hwnd})
+        assert gone["error_code"] == "WINDOW_GONE"
+    finally:
+        rig.close()
+
+
+def test_tc129_b08_short_name_wait_and_full_path_find(tmp_path):
+    rig = PaintRig(tmp_path)
+    try:
+        rig.launch()
+        waited = rig.session.call(1, "wait_for_window", {"target": "mspaint", "timeout": 0.05})
+        assert waited["ok"] is True, waited
+        found = rig.session.call(2, "find_window", {"process": "C:/Windows/System32/MSPAINT.EXE"})
+        assert found["ok"] is True and found["data"]["windows"]
+        assert all(item["process"] == "mspaint.exe" for item in found["data"]["windows"])
+    finally:
+        rig.close()
+
+
+def test_tc129_b09_timeout_validation_and_limit(tmp_path):
+    policy = tmp_path / "policy.yml"
+    policy.write_text((ROOT / "policy.yml").read_text(encoding="utf-8").replace("wait_timeout_max: 300", "wait_timeout_max: 0.05"), encoding="utf-8")
+    session = Stdio(env={"DESKPILOT_AUDIT_DIR": str(tmp_path / "audit"), "DESKPILOT_POLICY_PATH": str(policy), **AAW_TEST_ENV})
+    try:
+        session.initialize()
+        invalid = session.call(1, "wait_for_window", {"target": "DP_129_NEVER", "timeout": True})
+        assert invalid["error_code"] == "INVALID_PARAMS"
+        for request_id, timeout in [(2, 0), (3, 10)]:
+            started = time.monotonic()
+            result = session.call(request_id, "wait_for_window", {"target": "DP_129_NEVER", "timeout": timeout})
+            assert result["error_code"] == "TIMEOUT"
+            assert time.monotonic() - started < 1
+    finally:
+        if session.process.poll() is None:
+            session.process.kill()
+            session.process.wait(timeout=3)
+
+
+def test_tc129_b10_cancel_precedes_target_wait(tmp_path):
+    session = Stdio(env={"DESKPILOT_AUDIT_DIR": str(tmp_path / "audit"), **AAW_TEST_ENV})
+    try:
+        session.initialize()
+        session.send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})
+        session.send({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "wait_for_window", "arguments": {"target": "DP_129_NEVER", "timeout": 5},
+        }})
+        started = time.monotonic()
+        response = session.response(1, timeout=2)
+        assert response["error"]["code"] == -32800
+        assert time.monotonic() - started < 1
+    finally:
+        if session.process.poll() is None:
+            session.process.kill()
+            session.process.wait(timeout=3)
 
 
 def test_malformed_json_and_unknown_method_are_structured(stdio):

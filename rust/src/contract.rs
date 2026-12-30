@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::sync::OnceLock;
 
-pub const IMPLEMENTED_TOOLS: [&str; 32] = [
+pub const IMPLEMENTED_TOOLS: [&str; 34] = [
     "find_window",
     "get_ui_tree",
     "get_clickable_map",
@@ -11,6 +11,8 @@ pub const IMPLEMENTED_TOOLS: [&str; 32] = [
     "get_clipboard",
     "browser_snapshot",
     "browser_get_rect",
+    "browser_click",
+    "browser_type",
     "screenshot",
     "ocr",
     "wait_for_window",
@@ -51,6 +53,18 @@ pub fn initialize() -> Value {
     golden()["initialize"].clone()
 }
 
+pub fn initialize_for(params: &Value) -> Value {
+    let mut initialized = initialize();
+    let requested = params.get("protocolVersion").and_then(Value::as_str);
+    if matches!(
+        requested,
+        Some("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")
+    ) {
+        initialized["protocolVersion"] = Value::from(requested);
+    }
+    initialized
+}
+
 pub fn tools() -> Vec<Value> {
     golden()["tools"]
         .as_array()
@@ -72,10 +86,11 @@ pub fn is_implemented(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn frozen_contract_has_all_final_tools_and_errors() {
-        assert_eq!(golden()["tools"].as_array().unwrap().len(), 32);
+        assert_eq!(golden()["tools"].as_array().unwrap().len(), 34);
         assert_eq!(golden()["initialize"]["protocolVersion"], "2025-11-25");
         assert_eq!(golden()["initialize"]["serverInfo"]["name"], "deskpilot");
         assert!(
@@ -83,6 +98,20 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with("DeskPilot")
+        );
+    }
+
+    #[test]
+    fn initialize_negotiates_supported_client_versions() {
+        for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+            assert_eq!(
+                initialize_for(&json!({"protocolVersion": version}))["protocolVersion"],
+                version
+            );
+        }
+        assert_eq!(
+            initialize_for(&json!({"protocolVersion": "1999-01-01"}))["protocolVersion"],
+            "2025-11-25"
         );
     }
 
