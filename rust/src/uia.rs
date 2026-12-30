@@ -10,10 +10,13 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationValuePattern,
-    TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_InvokePatternId,
-    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationScrollPattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, ScrollAmount_NoAmount, ScrollAmount_SmallDecrement,
+    ScrollAmount_SmallIncrement, TreeScope_Descendants, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_RangeValuePatternId, UIA_ScrollPatternId,
+    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 
@@ -126,23 +129,24 @@ fn control_type_name(id: i32) -> String {
         50021 => "ToolBarControl",
         50022 => "ToolTipControl",
         50023 => "TreeControl",
-        50024 => "CustomControl",
-        50025 => "GroupControl",
-        50026 => "ThumbControl",
-        50027 => "DataGridControl",
-        50028 => "DataItemControl",
-        50029 => "DocumentControl",
-        50030 => "SplitButtonControl",
-        50031 => "WindowControl",
-        50032 => "PaneControl",
-        50033 => "HeaderControl",
-        50034 => "HeaderItemControl",
-        50035 => "TableControl",
-        50036 => "TitleBarControl",
-        50037 => "SeparatorControl",
-        50038 => "SemanticZoomControl",
-        50039 => "MultiViewControl",
-        50040 => "FlipViewControl",
+        50024 => "TreeItemControl",
+        50025 => "CustomControl",
+        50026 => "GroupControl",
+        50027 => "ThumbControl",
+        50028 => "DataGridControl",
+        50029 => "DataItemControl",
+        50030 => "DocumentControl",
+        50031 => "SplitButtonControl",
+        50032 => "WindowControl",
+        50033 => "PaneControl",
+        50034 => "HeaderControl",
+        50035 => "HeaderItemControl",
+        50036 => "TableControl",
+        50037 => "TitleBarControl",
+        50038 => "SeparatorControl",
+        50039 => "SemanticZoomControl",
+        50040 => "MultiViewControl",
+        50041 => "FlipViewControl",
         _ => "CustomControl",
     };
     name.to_string()
@@ -250,7 +254,7 @@ fn read_tree(
     Ok(entries)
 }
 
-fn resolve_window(window: &Value) -> Result<isize, Value> {
+pub fn resolve_window(window: &Value, bindings: &BindingManager) -> Result<isize, Value> {
     if let Some(hwnd) = window.as_i64() {
         if RealWindowProbe.hwnd_alive(hwnd as isize) {
             return Ok(hwnd as isize);
@@ -262,14 +266,64 @@ fn resolve_window(window: &Value) -> Result<isize, Value> {
             Value::Null,
         ));
     }
-    let title = window.as_str().unwrap_or("");
-    match native::find_windows(Some(title), None, None) {
-        Ok(found) if !found.is_empty() => Ok(found[0].hwnd),
-        Ok(_) => Err(tool_result(
+    let Some(raw) = window.as_str() else {
+        return Err(tool_result(
+            false,
+            "INVALID_PARAMS",
+            "window 必须为数字 HWND、数字字符串、attach token 或窗口标题",
+            Value::Null,
+        ));
+    };
+    let text = raw.trim();
+    if text.is_empty() {
+        return Err(tool_result(
+            false,
+            "INVALID_PARAMS",
+            "window 不能为空字符串",
+            Value::Null,
+        ));
+    }
+    if let Ok(hwnd) = text.parse::<i64>() {
+        if RealWindowProbe.hwnd_alive(hwnd as isize) {
+            return Ok(hwnd as isize);
+        }
+        return Err(tool_result(
             false,
             "WINDOW_GONE",
-            format!("找不到窗口: {title}"),
+            "目标窗口已消失",
             Value::Null,
+        ));
+    }
+    let looks_like_token = text.len() == 32
+        && text
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'));
+    if looks_like_token {
+        return bindings
+            .validate(Some(text))
+            .map(|record| record.hwnd)
+            .ok_or_else(|| {
+                tool_result(
+                    false,
+                    "NO_BINDING",
+                    "无有效绑定：请先 attach；原绑定可能已超时、分离或窗口已关",
+                    Value::Null,
+                )
+            });
+    }
+    match native::find_windows(Some(text), None, None) {
+        Ok(found) if found.len() == 1 => Ok(found[0].hwnd),
+        Ok(found) if found.is_empty() => Err(tool_result(
+            false,
+            "WINDOW_GONE",
+            format!("找不到窗口: {text}"),
+            Value::Null,
+        )),
+        Ok(found) => Err(tool_result(
+            false,
+            "AMBIGUOUS_TARGET",
+            "目标窗口不唯一，请改用句柄或 attach token 指定",
+            json!({"candidates": found.iter().map(native::WindowInfo::to_json).collect::<Vec<_>>() }),
         )),
         Err(error) => Err(tool_result(
             false,
@@ -293,7 +347,14 @@ fn internal_error(error: String) -> Value {
     }
 }
 
-pub fn get_ui_tree(params: &Value, cancelled: &CancellationToken) -> Value {
+pub fn get_ui_tree(
+    params: &Value,
+    cancelled: &CancellationToken,
+    bindings: &BindingManager,
+) -> Value {
+    if cancelled.is_cancelled() {
+        return tool_result(false, "CANCELLED", "Request cancelled", Value::Null);
+    }
     if let Some(error) = native::secure_desktop_error() {
         return error;
     }
@@ -312,7 +373,7 @@ pub fn get_ui_tree(params: &Value, cancelled: &CancellationToken) -> Value {
             );
         }
     };
-    let hwnd = match resolve_window(window) {
+    let hwnd = match resolve_window(window, bindings) {
         Ok(value) => value,
         Err(error) => return error,
     };
@@ -682,16 +743,125 @@ pub fn click_element_data(
             .and_then(|pattern| pattern.Invoke())
             .is_ok()
         {
-            return Ok(json!({"status": "ok", "element": element.summary.element_json()}));
+            return Ok(json!({
+                "status": "ok",
+                "element": element.summary.element_json(),
+                "confirmation": {"status": "executed", "source": "InvokePattern", "business_time": chrono::Local::now().to_rfc3339()},
+            }));
         }
-        if element
+        if element.summary.control_type != "TreeItemControl" {
+            if let Ok(pattern) = element
+                .value
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                    UIA_SelectionItemPatternId,
+                )
+            {
+                pattern.Select().map_err(|error| {
+                    tool_result(
+                        false,
+                        "INTERNAL_ERROR",
+                        format!("Select 失败: {error}"),
+                        Value::Null,
+                    )
+                })?;
+                let selected = pattern.CurrentIsSelected().map_err(|error| {
+                    tool_result(
+                        false,
+                        "READBACK_UNAVAILABLE",
+                        format!("选择状态读回失败: {error}"),
+                        Value::Null,
+                    )
+                })?;
+                if !selected.as_bool() {
+                    return Err(tool_result(
+                        false,
+                        "STATE_MISMATCH",
+                        "SelectionItem 执行后仍未选中",
+                        Value::Null,
+                    ));
+                }
+                return Ok(json!({
+                    "status": "ok",
+                    "element": element.summary.element_json(),
+                    "confirmation": {"status": "confirmed", "source": "SelectionItemPattern", "business_time": chrono::Local::now().to_rfc3339()},
+                }));
+            }
+        }
+        if let Ok(pattern) = element
             .value
-            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-            .and_then(|pattern| pattern.Select())
-            .is_ok()
+            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
         {
-            return Ok(json!({"status": "ok", "element": element.summary.element_json()}));
+            pattern.Toggle().map_err(|error| {
+                tool_result(
+                    false,
+                    "INTERNAL_ERROR",
+                    format!("Toggle 失败: {error}"),
+                    Value::Null,
+                )
+            })?;
+            let state = pattern.CurrentToggleState().map_err(|error| {
+                tool_result(
+                    false,
+                    "READBACK_UNAVAILABLE",
+                    format!("Toggle 状态读回失败: {error}"),
+                    Value::Null,
+                )
+            })?;
+            return Ok(json!({
+                "status": "ok",
+                "element": element.summary.element_json(),
+                "toggle_state": state.0,
+                "confirmation": {"status": "confirmed", "source": "TogglePattern", "business_time": chrono::Local::now().to_rfc3339()},
+            }));
         }
+        if let Ok(pattern) = element
+            .value
+            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+        {
+            let previous = pattern.CurrentExpandCollapseState().map_err(|error| {
+                tool_result(
+                    false,
+                    "READBACK_UNAVAILABLE",
+                    format!("展开状态读回失败: {error}"),
+                    Value::Null,
+                )
+            })?;
+            if previous.0 == 1 {
+                pattern.Collapse()
+            } else {
+                pattern.Expand()
+            }
+            .map_err(|error| {
+                tool_result(
+                    false,
+                    "INTERNAL_ERROR",
+                    format!("ExpandCollapse 失败: {error}"),
+                    Value::Null,
+                )
+            })?;
+            let state = pattern.CurrentExpandCollapseState().map_err(|error| {
+                tool_result(
+                    false,
+                    "READBACK_UNAVAILABLE",
+                    format!("展开结果读回失败: {error}"),
+                    Value::Null,
+                )
+            })?;
+            return Ok(json!({
+                "status": "ok",
+                "element": element.summary.element_json(),
+                "expand_collapse_state": state.0,
+                "confirmation": {"status": if state.0 != previous.0 { "confirmed" } else { "executed" }, "source": "ExpandCollapsePattern", "business_time": chrono::Local::now().to_rfc3339()},
+            }));
+        }
+    }
+    if app.host_approval.is_some() {
+        return Err(tool_result(
+            false,
+            "TAKEOVER_REQUIRED",
+            "目标没有可用的 Invoke/SelectionItem Pattern；请重新观察后显式申请物理接管，后台通道未发送鼠标或键盘",
+            Value::Null,
+        ));
     }
     let [left, top, right, bottom] = element.summary.rect;
     let width = right - left;
@@ -748,53 +918,172 @@ pub fn type_element_data(
         element
     };
     let _com = ComGuard::initialize().map_err(internal_error)?;
-    let pattern = unsafe {
+    let value_pattern = unsafe {
         element
             .value
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+    };
+    if let Ok(pattern) = value_pattern {
+        let value = windows::core::BSTR::from(text);
+        unsafe { pattern.SetValue(&value) }.map_err(|error| {
+            tool_result(
+                false,
+                "INTERNAL_ERROR",
+                format!("SetValue 失败: {error}"),
+                Value::Null,
+            )
+        })?;
+        let readback = unsafe { pattern.CurrentValue() }
+            .map_err(|error| {
+                tool_result(
+                    false,
+                    "READBACK_UNAVAILABLE",
+                    format!("设值读回失败: {error}"),
+                    Value::Null,
+                )
+            })?
+            .to_string();
+        if normalized_newlines(&readback) != normalized_newlines(text) {
+            return Err(tool_result(
+                false,
+                "TYPE_MISMATCH",
+                "SetValue 读回校验不一致",
+                Value::Null,
+            ));
+        }
+        return Ok(json!({
+            "status": "ok",
+            "element": element.summary.element_json(),
+            "confirmation": {"status": "confirmed", "source": "ValuePattern", "business_time": chrono::Local::now().to_rfc3339()}
+        }));
+    }
+    let range_pattern = unsafe {
+        element
+            .value
+            .GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId)
     }
     .map_err(|_| {
         tool_result(
             false,
             "ELEMENT_UNSUPPORTED",
             format!(
-                "元素 {} 不支持设值（无 ValuePattern），请改用 type_text 走剪贴板路径输入",
+                "元素 {} 不支持 ValuePattern 或 RangeValuePattern；请重新观察并显式申请物理接管",
                 element.summary.name
             ),
             Value::Null,
         )
     })?;
-    let value = windows::core::BSTR::from(text);
-    unsafe { pattern.SetValue(&value) }.map_err(|error| {
+    let expected = text.parse::<f64>().map_err(|_| {
         tool_result(
             false,
-            "INTERNAL_ERROR",
-            format!("SetValue 失败: {error}"),
+            "INVALID_PARAMS",
+            "RangeValuePattern 的 text 必须是数值",
             Value::Null,
         )
     })?;
-    let readback = unsafe { pattern.CurrentValue() }
-        .map_err(|error| {
-            tool_result(
-                false,
-                "READBACK_UNAVAILABLE",
-                format!("设值读回失败: {error}"),
-                Value::Null,
-            )
-        })?
-        .to_string();
-    if normalized_newlines(&readback) != normalized_newlines(text) {
+    unsafe { range_pattern.SetValue(expected) }.map_err(|error| {
+        tool_result(
+            false,
+            "INTERNAL_ERROR",
+            format!("RangeValue 设置失败: {error}"),
+            Value::Null,
+        )
+    })?;
+    let actual = unsafe { range_pattern.CurrentValue() }.map_err(|error| {
+        tool_result(
+            false,
+            "READBACK_UNAVAILABLE",
+            format!("RangeValue 读回失败: {error}"),
+            Value::Null,
+        )
+    })?;
+    if (actual - expected).abs() > f64::EPSILON {
         return Err(tool_result(
             false,
             "TYPE_MISMATCH",
-            "SetValue 读回校验不一致",
+            "RangeValue 读回校验不一致",
             Value::Null,
         ));
     }
     Ok(json!({
         "status": "ok",
         "element": element.summary.element_json(),
-        "confirmation": {"status": "confirmed", "source": "ValuePattern", "business_time": chrono::Local::now().to_rfc3339()}
+        "value": actual,
+        "confirmation": {"status": "confirmed", "source": "RangeValuePattern", "business_time": chrono::Local::now().to_rfc3339()}
+    }))
+}
+
+pub fn scroll_element_data(
+    app: &crate::app::AppState,
+    params: &Value,
+    hwnd: isize,
+    cancelled: &CancellationToken,
+) -> Result<Value, Value> {
+    let element = resolve_click_element(app, params, hwnd, cancelled)?;
+    let direction = params
+        .get("direction")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let amount = params.get("amount").and_then(Value::as_i64).unwrap_or(0);
+    if !matches!(direction, "up" | "down" | "left" | "right") || !(1..=20).contains(&amount) {
+        return Err(tool_result(
+            false,
+            "INVALID_PARAMS",
+            "direction 必须为 up/down/left/right，amount 必须为 1～20",
+            Value::Null,
+        ));
+    }
+    let _com = ComGuard::initialize().map_err(internal_error)?;
+    let pattern = unsafe {
+        element
+            .value
+            .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+    }
+    .map_err(|_| {
+        tool_result(
+            false,
+            "TAKEOVER_REQUIRED",
+            "目标不支持 ScrollPattern；请显式申请物理接管",
+            Value::Null,
+        )
+    })?;
+    let before = unsafe { pattern.CurrentVerticalScrollPercent() }.unwrap_or(-1.0);
+    let increment = matches!(direction, "down" | "right");
+    let horizontal = if matches!(direction, "left" | "right") {
+        if increment {
+            ScrollAmount_SmallIncrement
+        } else {
+            ScrollAmount_SmallDecrement
+        }
+    } else {
+        ScrollAmount_NoAmount
+    };
+    let vertical = if matches!(direction, "up" | "down") {
+        if increment {
+            ScrollAmount_SmallIncrement
+        } else {
+            ScrollAmount_SmallDecrement
+        }
+    } else {
+        ScrollAmount_NoAmount
+    };
+    for _ in 0..amount {
+        unsafe { pattern.Scroll(horizontal, vertical) }.map_err(|error| {
+            tool_result(
+                false,
+                "INTERNAL_ERROR",
+                format!("ScrollPattern 执行失败: {error}"),
+                Value::Null,
+            )
+        })?;
+    }
+    let after = unsafe { pattern.CurrentVerticalScrollPercent() }.unwrap_or(-1.0);
+    Ok(json!({
+        "status": "ok",
+        "element": element.summary.element_json(),
+        "before_percent": before,
+        "after_percent": after,
+        "confirmation": {"status": if before != after { "confirmed" } else { "executed" }, "source": "ScrollPattern", "business_time": chrono::Local::now().to_rfc3339()},
     }))
 }
 
@@ -1072,6 +1361,7 @@ fn optional_text<'a>(params: &'a Value, name: &str) -> Result<Option<&'a str>, V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[derive(Clone)]
     struct TestNode {
@@ -1114,6 +1404,193 @@ mod tests {
             &children,
         );
         entries
+    }
+
+    struct TestProbe {
+        alive: std::sync::Mutex<std::collections::HashMap<isize, bool>>,
+        process: String,
+    }
+
+    impl WindowProbe for TestProbe {
+        fn hwnd_alive(&self, hwnd: isize) -> bool {
+            self.alive
+                .lock()
+                .unwrap()
+                .get(&hwnd)
+                .copied()
+                .unwrap_or(true)
+        }
+
+        fn process_of(&self, _hwnd: isize) -> String {
+            self.process.clone()
+        }
+
+        fn rect_of(&self, _hwnd: isize) -> [i32; 4] {
+            [100, 100, 900, 700]
+        }
+    }
+
+    fn binding(ttl: f64) -> BindingManager {
+        BindingManager::new(
+            Arc::new(TestProbe {
+                alive: std::sync::Mutex::new(std::collections::HashMap::from([
+                    (1001, true),
+                    (1002, true),
+                ])),
+                process: "notepad.exe".into(),
+            }),
+            ttl,
+            Arc::new(|| 1000.0),
+        )
+    }
+
+    #[test]
+    fn tc129_u01_resolve_valid_attach_token() {
+        let bindings = binding(600.0);
+        let record = bindings
+            .create(1001, "notepad.exe", [100, 100, 900, 700], None, None)
+            .unwrap();
+        assert_eq!(
+            resolve_window(&json!(record.token), &bindings).unwrap(),
+            1001
+        );
+    }
+
+    #[test]
+    fn tc129_u02_unknown_token_is_no_binding() {
+        let bindings = binding(600.0);
+        let result =
+            resolve_window(&json!("A6UN7ZfAGD0mC63etfxOI79Mxh3C9yy6"), &bindings).unwrap_err();
+        assert_eq!(result["error_code"], "NO_BINDING");
+    }
+
+    #[test]
+    fn tc129_u03_expired_token_is_no_binding() {
+        let bindings = binding(-1.0);
+        let record = bindings
+            .create(1001, "notepad.exe", [100, 100, 900, 700], None, None)
+            .unwrap();
+        let result = resolve_window(&json!(record.token), &bindings).unwrap_err();
+        assert_eq!(result["error_code"], "NO_BINDING");
+        assert!(bindings.validate(Some(&record.token)).is_none());
+    }
+
+    #[test]
+    fn tc129_u04_process_replacement_is_no_binding() {
+        let bindings = binding(600.0);
+        let record = bindings
+            .create(1001, "notepad.exe", [100, 100, 900, 700], None, None)
+            .unwrap();
+        let replacement = BindingManager::new(
+            Arc::new(TestProbe {
+                alive: std::sync::Mutex::new(std::collections::HashMap::from([
+                    (1001, true),
+                    (1002, true),
+                ])),
+                process: "evil.exe".into(),
+            }),
+            600.0,
+            Arc::new(|| 1000.0),
+        );
+        let result = resolve_window(&json!(record.token), &replacement).unwrap_err();
+        assert_eq!(result["error_code"], "NO_BINDING");
+    }
+
+    #[test]
+    fn tc129_u07_detached_token_is_no_binding() {
+        let bindings = binding(600.0);
+        let record = bindings
+            .create(1001, "notepad.exe", [100, 100, 900, 700], None, None)
+            .unwrap();
+        assert!(bindings.detach(&record.token));
+        let result = resolve_window(&json!(record.token), &bindings).unwrap_err();
+        assert_eq!(result["error_code"], "NO_BINDING");
+        assert_eq!(bindings.count(), 0);
+    }
+
+    #[test]
+    fn tc129_u08_validate_refreshes_activity() {
+        let now = Arc::new(std::sync::Mutex::new(1000.0));
+        let clock = now.clone();
+        let bindings = BindingManager::new(
+            Arc::new(TestProbe {
+                alive: std::sync::Mutex::new(std::collections::HashMap::from([
+                    (1001, true),
+                    (1002, true),
+                ])),
+                process: "notepad.exe".into(),
+            }),
+            600.0,
+            Arc::new(move || *clock.lock().unwrap()),
+        );
+        let record = bindings
+            .create(1001, "notepad.exe", [100, 100, 900, 700], None, None)
+            .unwrap();
+        let first = bindings
+            .validate(Some(&record.token))
+            .unwrap()
+            .last_active_at;
+        *now.lock().unwrap() += 500.0;
+        let second = bindings
+            .validate(Some(&record.token))
+            .unwrap()
+            .last_active_at;
+        assert!(second > first);
+    }
+
+    #[test]
+    fn tc129_u09_reap_preserves_live_and_rejects_dead() {
+        let probe = Arc::new(TestProbe {
+            alive: std::sync::Mutex::new(std::collections::HashMap::from([
+                (1001, true),
+                (1002, true),
+            ])),
+            process: "notepad.exe".into(),
+        });
+        let bindings = BindingManager::new(probe.clone(), 600.0, Arc::new(|| 1000.0));
+        let dead = bindings
+            .create(1001, "notepad.exe", [100, 100, 900, 700], None, None)
+            .unwrap();
+        let live = bindings
+            .create(1002, "notepad.exe", [0, 0, 10, 10], None, None)
+            .unwrap();
+        probe.alive.lock().unwrap().insert(1001, false);
+        assert_eq!(bindings.reap(), 1);
+        assert!(bindings.validate(Some(&live.token)).is_some());
+        let result = resolve_window(&json!(dead.token), &bindings).unwrap_err();
+        assert_eq!(result["error_code"], "NO_BINDING");
+    }
+
+    #[test]
+    fn tc129_u10_cancelled_walk_produces_no_new_nodes() {
+        let root = TestNode::new("root");
+        let token = CancellationToken::default();
+        token.cancel();
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        let summary = |node: &TestNode| {
+            Some(NodeSummary {
+                name: node.name.clone(),
+                control_type: "ButtonControl".into(),
+                automation_id: String::new(),
+                rect: [0, 0, 10, 10],
+                interactable: true,
+                offscreen: false,
+                depth: 0,
+                native_hwnd: 0,
+            })
+        };
+        let children = |node: &TestNode| node.children.clone();
+        walk(
+            &root,
+            0,
+            &mut entries,
+            &mut truncated,
+            &token,
+            &summary,
+            &children,
+        );
+        assert!(entries.is_empty());
     }
 
     #[test]
@@ -1176,7 +1653,7 @@ mod tests {
     #[test]
     fn control_type_ids_match_public_names() {
         assert_eq!(control_type_name(50000), "ButtonControl");
-        assert_eq!(control_type_name(50029), "DocumentControl");
-        assert_eq!(control_type_name(50031), "WindowControl");
+        assert_eq!(control_type_name(50030), "DocumentControl");
+        assert_eq!(control_type_name(50032), "WindowControl");
     }
 }

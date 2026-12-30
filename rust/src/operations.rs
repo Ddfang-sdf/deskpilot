@@ -289,8 +289,7 @@ fn drag(
         .sum();
     let steps = ((total / 25.0).round() as usize).clamp(2, 48);
     let duration = params.get("duration_ms").and_then(Value::as_i64);
-    unsafe { SetCursorPos(start[0], start[1]) }
-        .map_err(|os_error| error("INTERNAL_ERROR", format!("SetCursorPos: {os_error}")))?;
+    input::move_point(start[0], start[1])?;
     app.pressed.press(button);
     input::physical_button(button, true)?;
     thread::sleep(Duration::from_millis(150));
@@ -312,8 +311,8 @@ fn drag(
             let ratio = index as f64 / count as f64;
             let x = pair[0][0] as f64 + dx * ratio;
             let y = pair[0][1] as f64 + dy * ratio;
-            if unsafe { SetCursorPos(x.round() as i32, y.round() as i32) }.is_err() {
-                outcome = Err(error("INTERNAL_ERROR", "拖拽移动失败"));
+            if let Err(error) = input::move_point(x.round() as i32, y.round() as i32) {
+                outcome = Err(error);
                 break 'segments;
             }
             let delay = duration.map_or(20, |total_ms| total_ms.max(0) as u64 / steps as u64);

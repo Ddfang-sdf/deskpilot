@@ -30,6 +30,20 @@ fn run() -> Result<(), String> {
                 deskpilot::browser::run_guardian(owner, std::path::Path::new(&arguments[3]))
             }
         }
+        Some("--cursor-guardian") => {
+            let arguments: Vec<String> = std::env::args().collect();
+            if arguments.len() != 5 {
+                Err(
+                    "用法: deskpilot.exe --cursor-guardian <owner-pid> <ready-event> <stop-event>"
+                        .into(),
+                )
+            } else {
+                let owner = arguments[2]
+                    .parse::<u32>()
+                    .map_err(|error| format!("光标守护 owner-pid 非法: {error}"))?;
+                deskpilot::cursor_guardian::run_cursor_guardian(owner, &arguments[3], &arguments[4])
+            }
+        }
         Some("--freeze-card") => deskpilot::freeze_card::run(),
         Some("--migrate-policy") => {
             let arguments: Vec<String> = std::env::args().collect();

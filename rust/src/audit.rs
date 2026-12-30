@@ -35,7 +35,41 @@ impl AuditLogger {
         started: Instant,
         binding_token: &str,
     ) -> Result<(), String> {
-        self.record_with_evidence(tool, params, level, result, started, binding_token, "", "")
+        self.record_with_evidence(
+            tool,
+            params,
+            level,
+            result,
+            started,
+            binding_token,
+            "",
+            "",
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_session(
+        &self,
+        tool: &str,
+        params: &Value,
+        level: &str,
+        result: &Value,
+        started: Instant,
+        binding_token: &str,
+        session_id: Option<&str>,
+    ) -> Result<(), String> {
+        self.record_with_evidence(
+            tool,
+            params,
+            level,
+            result,
+            started,
+            binding_token,
+            "",
+            "",
+            session_id,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -49,6 +83,7 @@ impl AuditLogger {
         binding_token: &str,
         before_shot: &str,
         after_shot: &str,
+        aaw_session_id: Option<&str>,
     ) -> Result<(), String> {
         let params_digest = params
             .as_object()
@@ -96,6 +131,7 @@ impl AuditLogger {
             "before_shot": before_shot,
             "after_shot": after_shot,
             "binding_token": token_digest(binding_token),
+            "aaw_session_id": aaw_session_id,
         });
         self.write_line(record)
     }

@@ -31,6 +31,7 @@ pub struct AppState {
     pub progress_counts: Mutex<BTreeMap<String, u8>>,
     pub last_activity: Mutex<Instant>,
     pub active_writes: AtomicUsize,
+    pub host_approval: Option<crate::host_approval::HostApprovalConfig>,
     session_caps: Mutex<BTreeMap<String, String>>,
     l3_scopes: Mutex<BTreeSet<String>>,
     revoked_runtime: Mutex<BTreeSet<String>>,
@@ -91,6 +92,7 @@ impl AppState {
             progress_counts: Mutex::new(BTreeMap::new()),
             last_activity: Mutex::new(Instant::now()),
             active_writes: AtomicUsize::new(0),
+            host_approval: crate::host_approval::HostApprovalConfig::from_env()?,
             session_caps: Mutex::new(BTreeMap::new()),
             l3_scopes: Mutex::new(BTreeSet::new()),
             revoked_runtime: Mutex::new(BTreeSet::new()),
@@ -132,15 +134,16 @@ impl AppState {
             "request_remove_from_whitelist" => self.request_remove(params, cancelled),
             "launch_app" | "activate_window" | "set_window_rect" | "click_element"
             | "type_element" | "click" | "click_text" | "type_text" | "key" | "set_clipboard"
-            | "drag" | "mouse_down" | "mouse_up" | "hold" | "scroll" => {
-                crate::write::call(self, tool, params, cancelled)
-            }
+            | "drag" | "mouse_down" | "mouse_up" | "hold" | "scroll" | "browser_click"
+            | "browser_type" => crate::write::call(self, tool, params, cancelled),
             _ => {
                 let started = Instant::now();
                 let result = match tool {
-                    "get_ui_tree" => uia::get_ui_tree(params, cancelled),
+                    "get_ui_tree" => uia::get_ui_tree(params, cancelled, &self.bindings),
                     "get_clickable_map" => crate::vision::clickable_map(self, params, cancelled),
-                    "list_desktop_icons" => crate::desktop_icons::call(params, cancelled),
+                    "list_desktop_icons" => {
+                        crate::desktop_icons::call(params, cancelled, &self.bindings)
+                    }
                     "template_match" => crate::vision::template_match(params),
                     "move" => crate::operations::move_mouse(params),
                     "ocr" => crate::ocr::call(params, cancelled),
@@ -175,7 +178,15 @@ impl AppState {
                 } else {
                     "L0"
                 };
-                let _ = self.audit.record(tool, params, level, &result, started, "");
+                let _ = self.audit.record_session(
+                    tool,
+                    params,
+                    level,
+                    &result,
+                    started,
+                    "",
+                    params.get("_aaw_session_id").and_then(Value::as_str),
+                );
                 result
             }
         }
@@ -199,6 +210,10 @@ impl AppState {
             Err(error) => return error,
         };
         let hwnd = match optional_hwnd(params_map) {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        let aaw_session_id = match optional_string(params_map, "_aaw_session_id") {
             Ok(value) => value,
             Err(error) => return error,
         };
@@ -245,7 +260,7 @@ impl AppState {
         } else {
             "L1"
         };
-        let mut cap = self.cap_of(&process);
+        let mut cap = self.cap_of(&process, aaw_session_id);
         if cap.is_none() && self.is_revoked(&process) {
             let message = format!(
                 "目标进程 {process} 已被人类从白名单移出：该决定长期有效，重复请求不会改变结果；如需恢复授权，须由人类在白名单管理窗口中主动操作"
@@ -290,9 +305,13 @@ impl AppState {
             }
         }
         if self.policy.terminal_apps.contains(&process) || cap.is_none() {
-            if let Err(error) =
-                self.human_approval(&process, &window.title, effective_level, cancelled)
-            {
+            if let Err(error) = self.human_approval(
+                &process,
+                &window.title,
+                effective_level,
+                aaw_session_id,
+                cancelled,
+            ) {
                 return self.audited_with_level(params, error, started, "", effective_level);
             }
         }
@@ -312,7 +331,15 @@ impl AppState {
         let approved = tool_result(true, "", "ok", Value::Null);
         if self
             .audit
-            .record("attach", params, effective_level, &approved, started, "")
+            .record_session(
+                "attach",
+                params,
+                effective_level,
+                &approved,
+                started,
+                "",
+                aaw_session_id,
+            )
             .is_err()
         {
             return tool_result(
@@ -327,6 +354,7 @@ impl AppState {
             &window.process,
             window.rect,
             Some(&window.title),
+            aaw_session_id,
         ) {
             Ok(record) => tool_result(
                 true,
@@ -371,7 +399,15 @@ impl AppState {
         let approved = tool_result(true, "", "ok", Value::Null);
         if self
             .audit
-            .record("detach", params, "L1", &approved, started, token)
+            .record_session(
+                "detach",
+                params,
+                "L1",
+                &approved,
+                started,
+                token,
+                record.session_id.as_deref(),
+            )
             .is_err()
         {
             return tool_result(
@@ -391,7 +427,7 @@ impl AppState {
         if process.is_empty() || process.contains(['/', '\\']) {
             return Err("进程名为空或含路径分隔符".into());
         }
-        if self.cap_of(&process).is_none() {
+        if self.cap_of(&process, None).is_none() {
             return Ok(false);
         }
         if self.policy.whitelist.contains_key(&process) {
@@ -448,7 +484,7 @@ impl AppState {
             );
         }
         let mut removed = false;
-        if self.cap_of(&process).is_some() {
+        if self.cap_of(&process, None).is_some() {
             let decision = crate::approval::request(
                 DialogKind::Remove,
                 &process,
@@ -505,14 +541,15 @@ impl AppState {
                 .contains(process)
     }
 
-    pub(crate) fn cap_of(&self, process: &str) -> Option<String> {
+    pub(crate) fn cap_of(&self, process: &str, session_id: Option<&str>) -> Option<String> {
         if self.is_revoked(process) {
             return None;
         }
+        let key = format!("{}:{process}", session_id.unwrap_or(""));
         self.session_caps
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .get(process)
+            .get(&key)
             .cloned()
             .or_else(|| self.policy.whitelist.get(process).cloned())
     }
@@ -525,7 +562,11 @@ impl AppState {
         cancelled: &CancellationToken,
     ) -> Result<(), Value> {
         let terminal = self.policy.terminal_apps.contains(&binding.process_name);
-        let scope = format!("{tool}:{}:{norm_key}", binding.hwnd);
+        let scope = format!(
+            "{}:{tool}:{}:{norm_key}",
+            binding.session_id.as_deref().unwrap_or(""),
+            binding.hwnd
+        );
         if !terminal
             && self
                 .l3_scopes
@@ -535,21 +576,41 @@ impl AppState {
         {
             return Ok(());
         }
-        let decision = crate::approval::request(
-            DialogKind::L3,
-            &binding.process_name,
-            &binding.window_title,
-            self.policy.approval_ttl,
-            cancelled,
-        )
-        .map_err(|error| {
-            tool_result(
-                false,
-                "INTERNAL_ERROR",
-                format!("原生审批通道失败: {error}"),
-                Value::Null,
+        let decision = if let Some(host) = &self.host_approval {
+            host.request(
+                binding.session_id.as_deref(),
+                tool,
+                &binding.process_name,
+                &binding.window_title,
+                "L3",
+                self.policy.approval_ttl,
+                cancelled,
             )
-        })?;
+            .map_err(|error| {
+                tool_result(
+                    false,
+                    "HOST_APPROVAL_FAILED",
+                    format!("宿主审批失败: {error}"),
+                    Value::Null,
+                )
+            })?
+        } else {
+            crate::approval::request(
+                DialogKind::L3,
+                &binding.process_name,
+                &binding.window_title,
+                self.policy.approval_ttl,
+                cancelled,
+            )
+            .map_err(|error| {
+                tool_result(
+                    false,
+                    "INTERNAL_ERROR",
+                    format!("原生审批通道失败: {error}"),
+                    Value::Null,
+                )
+            })?
+        };
         match decision {
             Decision::ApproveOnce => Ok(()),
             Decision::ApproveSession => {
@@ -587,14 +648,36 @@ impl AppState {
         process: &str,
         title: &str,
         level: &str,
+        session_id: Option<&str>,
         cancelled: &CancellationToken,
     ) -> Result<(), Value> {
+        if self.host_approval.is_some() && session_id.is_some() {
+            return Ok(());
+        }
         let kind = if level == "L3" {
             DialogKind::L3
         } else {
             DialogKind::Enroll
         };
-        let decision =
+        let decision = if let Some(host) = &self.host_approval {
+            host.request(
+                session_id,
+                "enroll",
+                process,
+                title,
+                level,
+                self.policy.approval_ttl,
+                cancelled,
+            )
+            .map_err(|error| {
+                tool_result(
+                    false,
+                    "HOST_APPROVAL_FAILED",
+                    format!("宿主审批失败: {error}"),
+                    Value::Null,
+                )
+            })?
+        } else {
             crate::approval::request(kind, process, title, self.policy.approval_ttl, cancelled)
                 .map_err(|error| {
                     tool_result(
@@ -603,14 +686,18 @@ impl AppState {
                         format!("原生审批通道失败: {error}"),
                         Value::Null,
                     )
-                })?;
+                })?
+        };
         match decision {
             Decision::ApproveOnce => {
                 if kind == DialogKind::Enroll {
                     self.session_caps
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .insert(process.into(), "L2".into());
+                        .insert(
+                            format!("{}:{process}", session_id.unwrap_or("")),
+                            "L2".into(),
+                        );
                 }
                 Ok(())
             }
@@ -629,7 +716,10 @@ impl AppState {
                 self.session_caps
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
-                    .insert(process.into(), "L2".into());
+                    .insert(
+                        format!("{}:{process}", session_id.unwrap_or("")),
+                        "L2".into(),
+                    );
                 let _ = self.audit.record_event("白名单入白-永久", process);
                 Ok(())
             }
@@ -673,9 +763,15 @@ impl AppState {
         } else {
             "attach"
         };
-        let _ = self
-            .audit
-            .record(tool, params, level, &result, started, token);
+        let _ = self.audit.record_session(
+            tool,
+            params,
+            level,
+            &result,
+            started,
+            token,
+            params.get("_aaw_session_id").and_then(Value::as_str),
+        );
         result
     }
 }

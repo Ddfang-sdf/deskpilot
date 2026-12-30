@@ -376,6 +376,9 @@ pub struct WebSocket {
     buffer: Vec<u8>,
     next_id: u64,
     session_id: Option<String>,
+    context_id: Option<i64>,
+    target_key: String,
+    target_id: Option<String>,
     cancelled: CancellationToken,
     read_deadline: Instant,
 }
@@ -440,6 +443,9 @@ impl WebSocket {
             buffer: body,
             next_id: 0,
             session_id: None,
+            context_id: None,
+            target_key: String::new(),
+            target_id: None,
             cancelled: cancelled.clone(),
             read_deadline: deadline,
         })
@@ -573,14 +579,26 @@ impl WebSocket {
         }
     }
 
-    fn attach(&mut self) -> Result<(), Value> {
+    fn attach(&mut self, target_id: Option<&str>, frame_id: Option<&str>) -> Result<(), Value> {
         let targets = self.command("Target.getTargets", Value::Null)?;
         let page = targets["targetInfos"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|target| target["type"] == "page")
-            .ok_or_else(|| error("ELEMENT_NOT_FOUND", "共管实例无页面目标"))?;
+            .find(|target| {
+                target["type"] == "page"
+                    && (target_id.is_none()
+                        || target["targetId"].as_str() == target_id
+                        || target["targetId"].as_str() == frame_id)
+            })
+            .or_else(|| {
+                targets["targetInfos"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|target| target["type"] == "page" && target_id.is_none())
+            })
+            .ok_or_else(|| error("ELEMENT_NOT_FOUND", "共管实例无匹配的页面或 frame 目标"))?;
         let result = self.command(
             "Target.attachToTarget",
             json!({"targetId": page["targetId"], "flatten": true}),
@@ -589,14 +607,52 @@ impl WebSocket {
         if self.session_id.is_none() {
             return Err(error("INTERNAL_ERROR", "CDP attach 未返回 sessionId"));
         }
+        if let Some(frame_id) = frame_id {
+            if page["targetId"].as_str() != Some(frame_id) {
+                let world = self.command(
+                    "Page.createIsolatedWorld",
+                    json!({"frameId": frame_id, "worldName": "deskpilot-aaw"}),
+                )?;
+                self.context_id = world["executionContextId"].as_i64();
+                if self.context_id.is_none() {
+                    return Err(error("ELEMENT_NOT_FOUND", "frame 隔离 world 创建失败"));
+                }
+            }
+        }
+        self.target_key = format!("{}:{}", target_id.unwrap_or(""), frame_id.unwrap_or(""));
+        self.target_id = page["targetId"].as_str().map(str::to_string);
         Ok(())
     }
 
     fn eval(&mut self, expression: &str) -> Result<Value, Value> {
-        let result = self.command(
-            "Runtime.evaluate",
-            json!({"expression": expression, "returnByValue": true}),
-        )?;
+        let mut message = json!({"expression": expression, "returnByValue": true});
+        if let Some(context_id) = self.context_id {
+            message["contextId"] = json!(context_id);
+        }
+        let result = self.command("Runtime.evaluate", message)?;
+        Ok(result["result"]["value"].clone())
+    }
+
+    fn call_function_on(
+        &mut self,
+        object_id: &str,
+        declaration: &str,
+        arguments: Vec<Value>,
+    ) -> Result<Value, Value> {
+        let message = json!({
+            "objectId": object_id,
+            "functionDeclaration": declaration,
+            "arguments": arguments,
+            "returnByValue": true,
+            "awaitPromise": true,
+        });
+        let result = self.command("Runtime.callFunctionOn", message)?;
+        if result["exceptionDetails"].is_object() {
+            return Err(error(
+                "INTERNAL_ERROR",
+                format!("页面语义动作失败: {}", result["exceptionDetails"]),
+            ));
+        }
         Ok(result["result"]["value"].clone())
     }
 }
@@ -604,6 +660,8 @@ impl WebSocket {
 fn client(
     app: &AppState,
     instance: &BrowserInstance,
+    target_id: Option<&str>,
+    frame_id: Option<&str>,
     cancelled: &CancellationToken,
 ) -> Result<WebSocket, Value> {
     if let Some(mut client) = app
@@ -612,8 +670,10 @@ fn client(
         .unwrap_or_else(|error| error.into_inner())
         .take()
     {
-        client.cancelled = cancelled.clone();
-        return Ok(client);
+        if client.target_key == format!("{}:{}", target_id.unwrap_or(""), frame_id.unwrap_or("")) {
+            client.cancelled = cancelled.clone();
+            return Ok(client);
+        }
     }
     let mut client = WebSocket::connect(instance, cancelled).map_err(|os_error| {
         if os_error == "CANCELLED" {
@@ -622,7 +682,7 @@ fn client(
             error("WINDOW_GONE", os_error)
         }
     })?;
-    client.attach()?;
+    client.attach(target_id, frame_id)?;
     Ok(client)
 }
 
@@ -677,16 +737,83 @@ fn normalize_ax(nodes: &[Value], truncated: &mut bool) -> Vec<Value> {
     }).collect()
 }
 
+fn frame_metadata(tree: &Value) -> Vec<Value> {
+    let mut frames = vec![json!({
+        "frame_id": tree["frame"]["id"],
+        "parent_id": tree["frame"]["parentId"],
+        "url": tree["frame"]["url"],
+    })];
+    for child in tree["childFrames"].as_array().into_iter().flatten() {
+        frames.extend(frame_metadata(child));
+    }
+    frames
+}
+
 fn cdp_snapshot(
     app: &AppState,
     instance: &BrowserInstance,
+    params: &Value,
     cancelled: &CancellationToken,
 ) -> Result<Value, Value> {
     let result = (|| {
-        let mut client = client(app, instance, cancelled)?;
+        let target_id = params.get("target_id").and_then(Value::as_str);
+        let frame_id = params.get("frame_id").and_then(Value::as_str);
+        let mut client = client(app, instance, target_id, frame_id, cancelled)?;
+        if params.get("detail").and_then(Value::as_str) == Some("targets") {
+            let target_result = client.command("Target.getTargets", Value::Null)?;
+            let targets: Vec<Value> = target_result["targetInfos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|target| target["type"] == "page")
+                .map(|target| {
+                    json!({
+                        "target_id": target["targetId"],
+                        "title": target["title"],
+                        "url": target["url"],
+                    })
+                })
+                .collect();
+            let active_target_id = client.target_id.clone();
+            let (url, title) = target_result["targetInfos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|target| target["targetId"].as_str() == active_target_id.as_deref())
+                .map(|target| {
+                    (
+                        target["url"].as_str().unwrap_or("").to_string(),
+                        target["title"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .unwrap_or_default();
+            let frames: Vec<Value> = Vec::new();
+            *app.browser_client
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(client);
+            return Ok(json!({
+                "title": title,
+                "url": url,
+                "active_tab": title,
+                "target_id": active_target_id,
+                "frame_id": frame_id,
+                "targets": targets,
+                "frames": frames,
+                "source": "cdp",
+                "observation_scope": "target-list",
+                "truncated": false,
+                "elements": [],
+            }));
+        }
         let nodes = ax_nodes(&mut client)?;
         let mut truncated = false;
-        let elements = normalize_ax(&nodes, &mut truncated);
+        let mut elements = normalize_ax(&nodes, &mut truncated);
+        for element in &mut elements {
+            element["target_id"] = json!(client.target_id);
+            if let Some(frame_id) = frame_id {
+                element["frame_id"] = frame_id.into();
+            }
+        }
         let url = client
             .eval("location.href")?
             .as_str()
@@ -697,12 +824,39 @@ fn cdp_snapshot(
             .as_str()
             .unwrap_or("")
             .to_string();
+        let target_result = client.command("Target.getTargets", Value::Null)?;
+        let targets: Vec<Value> = target_result["targetInfos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|target| target["type"] == "page")
+            .map(|target| {
+                json!({
+                    "target_id": target["targetId"],
+                    "title": target["title"],
+                    "url": target["url"],
+                })
+            })
+            .collect();
+        let frame_tree = client.command("Page.getFrameTree", Value::Null)?;
+        let frames = frame_metadata(&frame_tree["frameTree"]);
+        let active_target_id = client.target_id.clone();
         *app.browser_client
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(client);
-        Ok(
-            json!({"title": title, "url": url, "active_tab": title, "source": "cdp", "truncated": truncated, "elements": elements}),
-        )
+        Ok(json!({
+            "title": title,
+            "url": url,
+            "active_tab": title,
+            "target_id": active_target_id,
+            "frame_id": frame_id,
+            "targets": targets,
+            "frames": frames,
+            "source": "cdp",
+            "observation_scope": "target-frame",
+            "truncated": truncated,
+            "elements": elements,
+        }))
     })();
     if result.is_err() {
         *app.browser_client
@@ -712,8 +866,12 @@ fn cdp_snapshot(
     result
 }
 
-fn uia_snapshot(hwnd: isize, cancelled: &CancellationToken) -> Result<Value, Value> {
-    let result = crate::uia::get_ui_tree(&json!({"window": hwnd}), cancelled);
+fn uia_snapshot(
+    hwnd: isize,
+    cancelled: &CancellationToken,
+    bindings: &crate::binding::BindingManager,
+) -> Result<Value, Value> {
+    let result = crate::uia::get_ui_tree(&json!({"window": hwnd}), cancelled, bindings);
     if !result["ok"].as_bool().unwrap_or(false) {
         return Err(result);
     }
@@ -776,19 +934,19 @@ fn ocr_snapshot(hwnd: isize, cancelled: &CancellationToken) -> Result<Value, Val
 pub fn snapshot(app: &AppState, params: &Value, cancelled: &CancellationToken) -> Value {
     match params.get("window") {
         None => match ensure_instance(app)
-            .and_then(|instance| cdp_snapshot(app, &instance, cancelled))
+            .and_then(|instance| cdp_snapshot(app, &instance, params, cancelled))
         {
             Ok(data) => tool_result(true, "", "ok", data),
             Err(error) => error,
         },
         Some(value) => match value.as_i64() {
             Some(hwnd) => {
-                let first = uia_snapshot(hwnd as isize, cancelled);
+                let first = uia_snapshot(hwnd as isize, cancelled, &app.bindings);
                 match first {
                     Ok(mut data) => {
                         if data["elements"].as_array().is_none_or(Vec::is_empty) {
                             cancelled.sleep(Duration::from_secs(3));
-                            match uia_snapshot(hwnd as isize, cancelled) {
+                            match uia_snapshot(hwnd as isize, cancelled, &app.bindings) {
                                 Ok(second) => data = second,
                                 Err(error) => return error,
                             }
@@ -841,7 +999,7 @@ fn partial_element_box(
     name: &str,
     control_type: &str,
     index: Option<i64>,
-) -> Result<Option<[f64; 4]>, Value> {
+) -> Result<Option<([f64; 4], i64)>, Value> {
     client.command("DOM.getDocument", json!({"depth": 0}))?;
     let search = client.command("DOM.performSearch", json!({"query": name}))?;
     let search_id = search["searchId"]
@@ -942,7 +1100,7 @@ fn partial_element_box(
         .get(index.unwrap_or(0).max(0) as usize)
         .ok_or_else(|| error("ELEMENT_NOT_FOUND", "元素 index 越界"))?;
     let model = client.command("DOM.getBoxModel", json!({"backendNodeId": node_id}))?;
-    Ok(Some(model_box(&model)?))
+    Ok(Some((model_box(&model)?, *node_id)))
 }
 
 fn element_box(
@@ -950,10 +1108,10 @@ fn element_box(
     name: Option<&str>,
     control_type: &str,
     index: Option<i64>,
-) -> Result<([f64; 4], &'static str), Value> {
+) -> Result<([f64; 4], i64, &'static str), Value> {
     if let Some(name) = name {
-        if let Some(bounds) = partial_element_box(client, name, control_type, index)? {
-            return Ok((bounds, "cdp-partial-axtree"));
+        if let Some((bounds, backend)) = partial_element_box(client, name, control_type, index)? {
+            return Ok((bounds, backend, "cdp-partial-axtree"));
         }
     }
     let nodes = ax_nodes(client)?;
@@ -987,7 +1145,7 @@ fn element_box(
         .as_i64()
         .ok_or_else(|| error("ELEMENT_NOT_FOUND", "元素缺 backendDOMNodeId"))?;
     let model = client.command("DOM.getBoxModel", json!({"backendNodeId": backend}))?;
-    Ok((model_box(&model)?, "cdp-full-axtree"))
+    Ok((model_box(&model)?, backend, "cdp-full-axtree"))
 }
 
 fn occluder(x: i32, y: i32, target: isize) -> String {
@@ -1016,7 +1174,7 @@ pub fn get_rect(app: &AppState, params: &Value, cancelled: &CancellationToken) -
     let window = params.get("window").and_then(Value::as_i64);
     let result = (|| {
         let (rect, element, target) = if let Some(hwnd) = window {
-            let snapshot = uia_snapshot(hwnd as isize, cancelled)?;
+            let snapshot = uia_snapshot(hwnd as isize, cancelled, &app.bindings)?;
             let found: Vec<_> = snapshot["elements"]
                 .as_array()
                 .into_iter()
@@ -1042,8 +1200,15 @@ pub fn get_rect(app: &AppState, params: &Value, cancelled: &CancellationToken) -
             )
         } else {
             let instance = resolve_hwnd(ensure_instance(app)?)?;
-            let mut client = client(app, &instance, cancelled)?;
-            let (bounds, observation_scope) = element_box(&mut client, name, control_type, index)?;
+            let mut client = client(
+                app,
+                &instance,
+                params.get("target_id").and_then(Value::as_str),
+                params.get("frame_id").and_then(Value::as_str),
+                cancelled,
+            )?;
+            let (bounds, _backend, observation_scope) =
+                element_box(&mut client, name, control_type, index)?;
             let dpr = client
                 .eval("window.devicePixelRatio")?
                 .as_f64()
@@ -1098,5 +1263,111 @@ pub fn get_rect(app: &AppState, params: &Value, cancelled: &CancellationToken) -
     match result {
         Ok(data) => tool_result(true, "", "ok", data),
         Err(error) => error,
+    }
+}
+
+pub fn click(
+    app: &AppState,
+    params: &Value,
+    cancelled: &CancellationToken,
+) -> Result<Value, Value> {
+    browser_write(app, params, cancelled, true)
+}
+
+pub fn type_text(
+    app: &AppState,
+    params: &Value,
+    cancelled: &CancellationToken,
+) -> Result<Value, Value> {
+    browser_write(app, params, cancelled, false)
+}
+
+fn browser_write(
+    app: &AppState,
+    params: &Value,
+    cancelled: &CancellationToken,
+    is_click: bool,
+) -> Result<Value, Value> {
+    let result = (|| {
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        let control_type = params
+            .get("control_type")
+            .and_then(Value::as_str)
+            .unwrap_or(if is_click {
+                "ButtonControl"
+            } else {
+                "EditControl"
+            });
+        let index = params.get("index").and_then(Value::as_i64);
+        let instance = ensure_instance(app)?;
+        let target_id = params.get("target_id").and_then(Value::as_str);
+        let frame_id = params.get("frame_id").and_then(Value::as_str);
+        let mut client = client(app, &instance, target_id, frame_id, cancelled)?;
+        let (_bounds, backend, scope) = element_box(&mut client, Some(name), control_type, index)?;
+        let object = client.command("DOM.resolveNode", json!({"backendNodeId": backend}))?;
+        let object_id = object["object"]["objectId"]
+            .as_str()
+            .ok_or_else(|| error("ELEMENT_NOT_FOUND", "元素对象句柄缺失"))?;
+        let before = if is_click {
+            Some(client.eval("document.body ? document.body.innerText : ''")?)
+        } else {
+            None
+        };
+        let value = if is_click {
+            client.call_function_on(
+                object_id,
+                "function() { this.click(); return true; }",
+                vec![],
+            )?
+        } else {
+            let text = params
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| error("INVALID_PARAMS", "参数 text 必须为字符串"))?;
+            client.call_function_on(
+                object_id,
+                "function(value) { this.focus(); this.value = value; this.dispatchEvent(new Event('input', { bubbles: true })); this.dispatchEvent(new Event('change', { bubbles: true })); return this.value; }",
+                vec![json!({"value": text})],
+            )?
+        };
+        let confirmation = if is_click {
+            let after = client.eval("document.body ? document.body.innerText : ''")?;
+            json!({
+                "status": if before != Some(after) { "confirmed" } else { "unconfirmed" },
+                "source": "CDP target text readback",
+                "business_time": chrono::Local::now().to_rfc3339(),
+            })
+        } else {
+            let expected = params["text"].as_str().unwrap_or_default();
+            let confirmed = value.as_str().is_some_and(|actual| actual == expected);
+            if !confirmed {
+                return Err(error("TYPE_MISMATCH", "CDP 填值读回不一致"));
+            }
+            json!({
+                "status": "confirmed",
+                "source": "CDP value readback",
+                "business_time": chrono::Local::now().to_rfc3339(),
+            })
+        };
+        *app.browser_client
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(client);
+        Ok(json!({
+            "status": "ok",
+            "element": {"name": name, "control_type": control_type},
+            "target_id": target_id,
+            "frame_id": frame_id,
+            "observation_scope": scope,
+            "confirmation": confirmation,
+        }))
+    })();
+    match result {
+        Ok(data) => Ok(data),
+        Err(error) => {
+            *app.browser_client
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = None;
+            Err(error)
+        }
     }
 }

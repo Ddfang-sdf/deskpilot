@@ -258,6 +258,22 @@ unsafe extern "system" fn enum_callback(hwnd: HWND, data: LPARAM) -> BOOL {
     true.into()
 }
 
+pub fn normalize_process_name(process: &str) -> String {
+    process
+        .trim()
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+}
+
+pub fn process_matches(actual: &str, query: &str) -> bool {
+    let actual = normalize_process_name(actual);
+    let query = normalize_process_name(query);
+    actual == query || actual.strip_suffix(".exe") == Some(query.as_str())
+}
+
 pub fn find_windows(
     title: Option<&str>,
     process: Option<&str>,
@@ -281,7 +297,7 @@ pub fn find_windows(
                 .is_none_or(|needle| window.title.to_lowercase().contains(needle))
                 && process
                     .as_ref()
-                    .is_none_or(|needle| &window.process == needle)
+                    .is_none_or(|needle| process_matches(&window.process, needle))
                 && hwnd.is_none_or(|needle| window.hwnd as i64 == needle)
         })
         .collect())
@@ -550,6 +566,31 @@ pub fn daemon_version() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tc129_u05_process_name_normalizes_short_path_and_case() {
+        assert_eq!(normalize_process_name(" MsPaInT "), "mspaint");
+        assert_eq!(
+            normalize_process_name("C:/Windows/System32/MSPAINT.EXE"),
+            "mspaint.exe"
+        );
+        assert_eq!(
+            normalize_process_name(r"C:\Windows\System32\mspaint.exe"),
+            "mspaint.exe"
+        );
+        assert!(process_matches("mspaint.exe", "mspaint"));
+        assert!(process_matches(
+            "C:/Windows/System32/MSPAINT.EXE",
+            "mspaint.exe"
+        ));
+    }
+
+    #[test]
+    fn tc129_u06_similar_processes_do_not_match() {
+        assert!(!process_matches("mspaint.exe", "paint"));
+        assert!(!process_matches("mspaint.exe", "mspaint.exe.bak"));
+        assert!(!process_matches("mspaint.exe", "notepad.exe"));
+    }
 
     #[test]
     fn window_json_preserves_public_shape() {

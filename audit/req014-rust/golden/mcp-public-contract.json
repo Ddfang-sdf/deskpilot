@@ -92,7 +92,7 @@
     {
       "name": "find_window",
       "title": null,
-      "description": "查找 Windows 桌面上的应用窗口(按 title/process/hwnd 定位,至少给一项),返回 hwnd/标题/进程/矩形;网页定位请用 browser_snapshot/browser_get_rect。操作任何应用前先调用它定位,再 attach 绑定、get_ui_tree 看内容。不要写临时脚本(uiautomation/mss)——窗口枚举已封装。",
+      "description": "查找 Windows 桌面上的应用窗口(按 title/process/hwnd 定位,至少给一项),返回 hwnd/标题/进程/矩形;process 支持 exe 短名(如 mspaint)、完整进程名(mspaint.exe)及完整路径。网页定位请用 browser_snapshot/browser_get_rect。操作任何应用前先调用它定位,再 attach 绑定、get_ui_tree 看内容。不要写临时脚本(uiautomation/mss)——窗口枚举已封装。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -121,7 +121,17 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "window": {},
+          "window": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "数字 HWND、数字字符串、attach token 或唯一窗口标题"
+          },
           "control_type": {
             "type": "string"
           }
@@ -143,7 +153,17 @@
       "inputSchema": {
         "type": "object",
         "properties": {
-          "window": {},
+          "window": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "数字 HWND、数字字符串、attach token 或唯一窗口标题"
+          },
           "detect": {
             "type": "boolean"
           }
@@ -244,12 +264,25 @@
     {
       "name": "browser_snapshot",
       "title": null,
-      "description": "读取浏览器窗口页面的语义快照:元素 name/control_type/rect/interactable 与 url/source。window=浏览器窗口句柄,省略走共管浏览器(自动拉起,CDP 完整能力);UIA 不足可省略 window 走共管实例,或允许像素兜底(OCR)。定位元素坐标用 browser_get_rect;非浏览器窗口用 get_ui_tree。",
+      "description": "读取浏览器窗口页面的语义快照:元素 name/control_type/rect/interactable 与 url/source。window=浏览器窗口句柄,省略走共管浏览器(自动拉起,CDP 完整能力);共管快照返回 targets/frames/target_id/frame_id 供后续显式写入;detail=targets 时只读目标与页面元数据，不展开完整可访问性树;可用 target_id/frame_id 观察指定页面或 frame。定位元素坐标用 browser_get_rect;非浏览器窗口用 get_ui_tree。",
       "inputSchema": {
         "type": "object",
         "properties": {
           "window": {
             "type": "integer"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "frame_id": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "targets",
+              "elements"
+            ]
           }
         },
         "required": []
@@ -278,6 +311,12 @@
           },
           "index": {
             "type": "integer"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "frame_id": {
+            "type": "string"
           }
         },
         "required": []
@@ -289,9 +328,79 @@
       "execution": null
     },
     {
+      "name": "browser_click",
+      "title": null,
+      "description": "在归属明确的共管浏览器页面中按语义点击元素。name 子串匹配,control_type 默认 ButtonControl,多命中给 index;target_id/frame_id 用于明确页面或跨源 frame。仅执行元素 click,不开放原始脚本,返回页面文本读回确认。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "control_type": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "frame_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "outputSchema": null,
+      "icons": null,
+      "annotations": null,
+      "meta": null,
+      "execution": null
+    },
+    {
+      "name": "browser_type",
+      "title": null,
+      "description": "在归属明确的共管浏览器页面编辑元素中填值。name 子串匹配,control_type 默认 EditControl,多命中给 index;target_id/frame_id 明确页面或跨源 frame。写入后精确读回,不开放原始脚本。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "control_type": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "frame_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "text"
+        ]
+      },
+      "outputSchema": null,
+      "icons": null,
+      "annotations": null,
+      "meta": null,
+      "execution": null
+    },
+    {
       "name": "wait_for_window",
       "title": null,
-      "description": "等待某个 Windows 窗口出现或消失;launch_app 启动应用后等它就位再用。target=标题/进程,timeout 秒,返回命中信息。",
+      "description": "等待某个 Windows 窗口出现或消失;launch_app 启动应用后等它就位再用。target=标题/进程(支持 exe 短名、完整进程名及完整路径),timeout 秒,返回命中信息。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -370,7 +479,7 @@
     {
       "name": "scroll",
       "title": null,
-      "description": "在绑定的 Windows 窗口滚动鼠标滚轮(垂直/水平)。attach 绑定后使用。direction(up/down/left/right)+amount(格数);left=负向,right=正向。",
+      "description": "在绑定的 Windows 窗口滚动。提供 name 时 AAW 优先调用 ScrollPattern 后台执行并读回，支持 control_type/index 消除歧义；省略 name 使用物理滚轮，必须获得阶段接管。direction(up/down/left/right)+amount(1～20 格)。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -387,6 +496,15 @@
             ]
           },
           "amount": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "control_type": {
+            "type": "string"
+          },
+          "index": {
             "type": "integer"
           }
         },
